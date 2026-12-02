@@ -9,17 +9,17 @@
 | Gate | 内容 | 状态 |
 | :--- | :--- | :--- |
 | 0 | 协议考古：`docs/DL16_PROTOCOL.md`、udev 规则、抓包规程 | 完成（抓包 fixture 待补） |
-| 1 | 离线实现与单测（proto / capture 状态机 / storage / analyze） | 未开始 |
+| 1 | 离线实现与单测（proto / capture 状态机 / storage / analyze / cli） | 完成（仅离线实现与合成 fixture 回放；真机抓包 fixture 待补） |
 | 2 | DL16 真机 Buffer 模式 HIL | 未开始 |
 | 3 | Stream 模式与导出 | 未开始 |
 
-当前可执行文件只是骨架，仅支持 `--help` / `--version`。
+当前已完成 Gate 1 离线实现：支持协议编解码、经 `capture --replay` 驱动的 Buffer/Stream 完整采集状态机与原子落盘、`stats` / `inspect` 分析，以及各子命令的 CLI 预校验、`--json` 输出与退出码契约。`hal/usb` 的 libusb 真机后端（及 `list` / `reset` / `pwm` / `capture` 访问真实设备的路径）推迟至 Gate 2，`export` 推迟至 Gate 3，`tools/pcap2frames` 推迟至有真机抓包时实现。
 
 ## 文档
 
 - [`docs/SPEC.md`](docs/SPEC.md)：需求、CLI / JSON 契约、退出码、分阶段验收
 - [`docs/DL16_PROTOCOL.md`](docs/DL16_PROTOCOL.md)：USB 协议真值表（逐条带上游源码行号）
-- [`tests/replay/fixtures/README.md`](tests/replay/fixtures/README.md)：真机抓包规程
+- [`tests/replay/fixtures/README.md`](tests/replay/fixtures/README.md)：真机抓包规程、`.frames` 回放语义与合成 fixture 说明
 - [`AGENTS.md`](AGENTS.md)：AI Agent 全局约束、构建命令与按任务加载的指引入口
 
 ## 环境要求
@@ -27,7 +27,7 @@
 - Linux x86_64 / arm64（v1 不支持 Windows）
 - Clang 19+ 或 GCC 13+（需要 C++23 `<expected>`）
 - CMake 3.25+、Ninja、clang-tidy、clang-format
-- libusb-1.0（Gate 1 起需要）
+- libusb-1.0（Gate 2 真机后端起需要）
 
 ## 构建与测试
 

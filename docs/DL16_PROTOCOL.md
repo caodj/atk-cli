@@ -188,7 +188,7 @@ payload 中的偏移均从 payload 首字节开始计数。
   - `count==0` 时等价于什么也不写（上游 `memset` 长度为 0）。
   - 奇数长度时，最后一对越界读 1 字节，这是上游的缺陷。
   - 上游单帧展开缓冲为 512 KiB（`L107`），没有做越界检查，这也是上游的缺陷。
-- `[CLI]`：按 SPEC `REQ-PROTO-04` 做严格校验——奇数长度判为 `MalformedRle`；`count==0` 允许但不产出数据；展开数据先流式扣减 `skip_bits/8` 前导整字节后写入容量为 `ceil((depth+7)/8)` 的单通道位缓冲，写满后的硬件突发对齐尾部字节直接截断丢弃。
+- `[CLI]`：按 SPEC `REQ-PROTO-04` 做严格校验——奇数长度判为 `MalformedRle`；`count==0` 允许但不产出数据；展开数据先流式扣减 `skip_bits/8` 前导整字节后写入容量为 `ceil((depth+7)/8)` 的单通道位缓冲（其中 `+7` 用于容纳收尾移位对齐前尚未去除的 `0..7` 比特位偏移 `skip_bits & 7`），写满后的硬件突发对齐尾部字节直接截断丢弃。
 
 ---
 
@@ -203,7 +203,7 @@ payload 中的偏移均从 payload 首字节开始计数。
 | 1 | 阈值 | `bit7` 为符号位（V<0 时置 1），`bit6..0 = |qRound(V×10)|` | `L247-L251` |
 | 2 | 采样率码 | `selectHzIndex + 1`，即 7.4 节的序号 + 1 | `L253` |
 | 3–7 | 每通道深度 `depth` | u40 小端，= `setHz / 1000 × setTime_ms` | `L258-L260`；`pv/static/util.cpp:L183-L190` |
-| 8–12 | 触发前深度 `pre` | u40 小端，= `(u64)(depth/100 × pct)`，其中 `depth/100` 是整数除法 | `L262-L264` |
+| 8–12 | 触发前深度 `pre` | u40 小端；Buffer 模式 = `(u64)(depth/100 × pct)`（`depth/100` 为整数除法）；`[CLI][HIL-VERIFY]` Stream 模式固定 `pre = 0`（字节 8–12 恒为 `0`，见第 11 节 V12） | `L262-L264` |
 
 阈值取整 `[SRC]`：上游的 Qt 版本不确定（`ATK-Logic.pro` 中没有锁定）。正半轴 `qRound(x) = floor(x+0.5)`，例如 1.65 V 编码为 17，0.25 V 编码为 3。负半轴遇到 .5 时，Qt5 向 +∞ 取整，Qt6 远离 0 取整，两者不同。`[CLI]` 统一采用"远离 0 取整"，并回显 `actual_threshold_v`。范围 −5.0 到 5.0 V（`qml/session/Session.qml:L110-L111`；`qml/session/content/SetContent.qml:L681-L682`）。
 
@@ -280,6 +280,9 @@ payload 中的偏移均从 payload 首字节开始计数。
 7. 结束时：停止读线程，发 `0x15`，再循环同步读排空，最多 1000 次（`L471-L497`）。
 8. GUI 在采集完成、且两路 PWM 都已关闭时才发 `0x87 0`（`qml/session/Session.qml:L318-L321`）。
 
+`[CLI]` Buffer `[READOUT]` 阶段总超时：
+- `总超时 = max(2 s, (samples − pre) / rate + 3 × samples × 启用通道数 / 250e6 s)`。其中 `250e6` 取自上游 `pv/thread/thread_work.cpp:L89-L96`（上游用于估算读取传输池大小的每秒 USB 吞吐常量，见 3.1 节）。
+
 `[HIL-VERIFY]`：
 - 等待触发期间，设备是否周期性发送 order 5？atk-cli 的"是否已触发"判定依赖它。
 - order 6 与 order 3 的先后顺序。
@@ -354,3 +357,4 @@ payload 中的偏移均从 payload 首字节开始计数。
 | V9 | PWM 时钟是否为 200 MHz | 在 HIL-02 中测得频率误差 ≤ 1% 即视为通过 | Gate 2 |
 | V10 | 0.1 V 阈值步进与 ±5 V 的边界是否被固件接受 | 抓包看 `0x11` 字节 1；GUI 设 −5.0、5.0 | S3 |
 | V11 | `order=2` `payload[9..len-1]` 型号字符串的精确字节与 `\0` 填充 | 抓包提取 `order=2` 原始字节 | S1 |
+| V12 | Stream 模式下 `0x11` 帧字节 8–12（触发前深度 `pre`）是否为 `0` | Stream 模式抓包，核对下发的 `0x11` 帧字节 8–12 是否恒为 `0`（冻结前 `[CLI]` 暂定 `pre = 0`） | S8 |

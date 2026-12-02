@@ -3,7 +3,7 @@
 | 元数据项 | 内容 |
 | :--- | :--- |
 | **文档编号** | `SPEC-ATK-DL16-CLI-001` |
-| **版本** | `v1.4.0` |
+| **版本** | `v1.4.1` |
 | **目标产物** | `atk-cli`（独立无头 C++23 命令行工具） |
 | **目标硬件** | 正点原子 ATK-DL16（普通版，16 通道，USB 2.0，约 1 Gbit 采样缓存，2 路 PWM 输出）；DL16 Plus（`level==1`）v1 允许接入并按普通版参数上限采集，不单独验收高速/大深度档位 |
 | **上游参考源** | `reference/atk-logic`（`alientek-openedv/atk-logic`，commit `0dff562` "update 2024.5.13"，GPL-3.0） |
@@ -23,6 +23,7 @@
 | v1.2.0 | `capture` 默认不输出 summary，需要时加 `--summary`；设备选择改用 USB 端口路径（`--device <path>`）；Stream 模式必须设定采集上限，超过 `--max-bytes` 时报错退出，不做滚动截断 |
 | v1.3.0 | Gate 0 完成：第 4 节降为摘要，行号与字节级细节以 `docs/DL16_PROTOCOL.md` 为准。CRC 码表和 1-bit 位序已由源码确定（LSB 在先）。`REQ-HAL-01` 的清理流程去掉 `0x87 0`，避免关掉 PWM。新增 MCU Bootloader 态（`0x62`）的识别与 FPGA 版本门限（≥ 115） |
 | v1.4.0 | 规格审核修订：改为流式分块转置落盘（取消全量 `u16` 内存缓冲），`seal_allocator` 通过 `SealGuard` 仅包裹采集热路径；平台封装统一移入 `src/core/sys_posix.*` 并修正 Gate 1 `grep` 规则；修正 `REQ-PROTO-04` RLE 容量、流式裁剪与 `count==0` 语义；明确握手禁发 `0x87 0`；新增 7.2 Stream 状态机与 `[READOUT]` 剩余采样时长超时公式；明确 DL16 Plus 按普通版上限采集；`--channels`/`--trigger` 允许省略（默认 `0-15`/`none`，无触发时 `trigger_sample_index=0`）；补齐单位后缀、`.sr` ZIP `STORE` 封装、原子写 `.meta.json` 及 `stats`/`inspect` 边界契约；修正 Replay 比对基准（改用 CSV 参考规避上游二进制导出位偏移缺陷） |
+| v1.4.1 | Gate 1 规格决定同步：明确 7.1 `[READOUT]` 精确总超时公式 `max(2 s, (samples − pre) / rate + 3 × samples × 启用通道数 / 250e6 s)`（注明 `250e6` 来自上游 `pv/thread/thread_work.cpp:L89-L96` 传输池吞吐常量）；明确 4.4/7.2 Stream 模式 `pre = 0`（`0x11` 字节 8–12 恒为 `0`，标为 `[HIL-VERIFY]`，对应 `DL16_PROTOCOL.md` V12）；在 `REQ-PROTO-04` 中说明 `ceil((depth + 7) / 8)` 的 `+7` 用于容纳收尾移位前的 `0..7` 比特位偏移（`skip_bits & 7`）；更新第 8 节 Gate 1 验收勾选状态 |
 
 ---
 
@@ -104,7 +105,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 
 ## 4. 协议真值（Gate 0 冻结对象）
 
-> **本节只是摘要。** Gate 0 已经产出 `docs/DL16_PROTOCOL.md`，行号、字节布局、测试向量都以那份文档为准，两者冲突时也以它为准。`[HIL-VERIFY]` 的完整清单见该文档第 11 节（V1–V11）。
+> **本节只是摘要。** Gate 0 已经产出 `docs/DL16_PROTOCOL.md`，行号、字节布局、测试向量都以那份文档为准，两者冲突时也以它为准。`[HIL-VERIFY]` 的完整清单见该文档第 11 节（V1–V12）。
 
 ### 4.1 设备与端点
 | 项 | 值 | 来源 |
@@ -143,7 +144,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 | 1 | 阈值：`bit7` 符号位，`bit6..0 = round_away_from_zero(|V|×10)` | `session_controller.cpp:L247-L251` |
 | 2 | 采样率档位码 = 表 4.6 中的序号 + 1 | `session_controller.cpp:L253` |
 | 3–7 | 每通道采样深度 `depth`，40 位小端 | `session_controller.cpp:L258-L260`；`util.cpp:L183-L190` |
-| 8–12 | 触发前深度 `pre = floor(depth / 100) × pct`，40 位小端 | `session_controller.cpp:L262-L264` |
+| 8–12 | 触发前深度 `pre`（40 位小端）：Buffer 模式为 `floor(depth / 100) × pct`；Stream 模式固定 `pre = 0`（字节 8–12 恒为 `0`）`[HIL-VERIFY]`（见 `DL16_PROTOCOL.md` 第 11 节 V12） | `session_controller.cpp:L262-L264` |
 
 时序：`0x87 1`（唤醒）→ 排空 IN 端点 → `0x11` → **等待 30 ms**（等 FPGA 电压稳定）→ `0x12`（`pv/data/session.cpp:L116-L128`）。
 
@@ -183,7 +184,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 | `REQ-PROTO-01` | `MUST` | `DL16_PROTOCOL.md` 中每个常量都附源码行号或 usbmon 帧号。 |
 | `REQ-PROTO-02` | `MUST NOT` | `src/proto/` 中不得出现没有溯源的魔数。`[HIL-VERIFY]` 项冻结前必须用 `constexpr` 集中放在 `src/proto/provisional.hpp`，并在注释中引用本 spec 的条款编号。 |
 | `REQ-PROTO-03` | `MUST` | 阈值编码统一采用"远离 0 取整"，单测覆盖 −5.0、−0.25（编码为 −0.3 V）、−0.1、0、1.65（编码为 17，即 1.7 V）、1.8、3.3、5.0，以及越界值 ±5.1（拒绝）。JSON 回显 `actual_threshold_v`。 |
-| `REQ-PROTO-04` | `MUST` | RLE 展开与流式裁剪 **MUST** 做严格边界守卫：遇到奇数长度 `data` 时返回 `ProtoError::MalformedRle`；`count == 0` 允许且视为无操作（不产出字节，与上游 `DL16_PROTOCOL.md` 第 6 节一致）。展开后的字节先扣减前导整字节裁剪量 `skip_bits / 8`，再写入容量为 `ceil((depth + 7) / 8)` 的单通道位缓冲；通道位缓冲写满后，硬件因突发对齐多回传的尾部字节静默截断丢弃（不得越界写、不得动态扩容，也不误判为错误）；若未收到 `order=3` 且单通道累计展开量超出硬件物理缓存上限（128 MiB），返回 `ProtoError::MalformedRle`。 |
+| `REQ-PROTO-04` | `MUST` | RLE 展开与流式裁剪 **MUST** 做严格边界守卫：遇到奇数长度 `data` 时返回 `ProtoError::MalformedRle`；`count == 0` 允许且视为无操作（不产出字节，与上游 `DL16_PROTOCOL.md` 第 6 节一致）。展开后的字节先扣减前导整字节裁剪量 `skip_bits / 8`，再写入容量为 `ceil((depth + 7) / 8)` 的单通道位缓冲（其中 `+7` 用于容纳收尾移位对齐前尚未去除的 `0..7` 比特位偏移 `skip_bits & 7`）；通道位缓冲写满后，硬件因突发对齐多回传的尾部字节静默截断丢弃（不得越界写、不得动态扩容，也不误判为错误）；若未收到 `order=3` 且单通道累计展开量超出硬件物理缓存上限（128 MiB），返回 `ProtoError::MalformedRle`。 |
 | `REQ-PROTO-05` | `MUST` | 帧解析器能正确处理：残片跨块、空块、伪帧头（payload 里出现 `0x0A`）、`len` 超出剩余数据长度；残片缓冲容量固定为单次传输大小，超限判为流损坏。单测逐一覆盖。 |
 | `REQ-PROTO-06` | `MUST` | 2048 字节交织和反交织必须互为逆运算，用属性测试验证（随机数据往返一致）。 |
 | `REQ-PROTO-07` | `MUST NOT` | 不得发送 `0x80`（进入 Bootloader）、`0x82`–`0x86`（固件升级）、`0x84`（重启 MCU）。上游连接流程会根据缓冲区内容的启发式判断**自动进入 Bootloader**（`pv/thread/connect.cpp:L44-L55`），`atk-cli` 不得复刻这段逻辑。遇到这种情况，或者 MCU 应答 `buf[3]==0x62`（升级态），都返回 `NO_DEVICE`，并提示用户使用官方上位机恢复。FPGA 版本低于 115 或 `order=2` 状态字节 `payload[2] != 1` 时同样返回 `NO_DEVICE`（`DL16_PROTOCOL.md` 5.1、5.2 节）。 |
@@ -290,10 +291,12 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
    ├─ SIGINT / SIGTERM ──────► ABORT → EXIT 7 (INTERRUPTED)
    └─ USB error ─────────────► ABORT → EXIT 5 (USB_IO)
 [READOUT] order=3（记录 skip_bits / overflow）→ order=1*（RLE 展开 + 流式丢弃 skip_bits/8 整字节）→ order=6
-          总超时 = max(2s, 触发后剩余采样时间 + 预计 USB 传输时间 × 3)
+          总超时 = max(2 s, (samples − pre) / rate + 3 × samples × 启用通道数 / 250e6 s)
    ▲ ══════════ 离开 SealGuard（unseal_allocator()） ═══════════════════════
 [FINALIZE] STOP_CLEANUP → 比特级移位对齐（skip_bits & 7）→ 流式分块转置 + SHA-256 + 原子落盘 → [summary] → EXIT 0
 ```
+注：`[READOUT]` 总超时公式中的 `250e6` 来自上游 `pv/thread/thread_work.cpp:L89-L96`（上游按该每秒 USB 吞吐常量估算读取传输池大小）。
+
 `[HIL-VERIFY]` 等待触发期间设备周期性发送 `order=5` 的推论依据是 `thread_work.cpp:L160,L361-L372,L414-L419`（上游超过约 2 s 收不到有效帧即报"应答超时"，说明等待触发期间设备必有周期心跳帧）。抓包确认 `order=5` 周期与 `order=3`/`order=6` 顺序。
 
 ### 7.2 Stream 模式
@@ -302,7 +305,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
    │ 预分配通道位缓冲、传输池（≥32 × 16 KiB）与 1 MiB 转置分块缓冲
 [OPEN] 同 7.1
    ▼ ══════════ 进入 SealGuard（seal_allocator()，零堆分配热路径） ══════════
-[CONFIGURE] 0x11（bit7=0, bit6=0）→ sleep 30ms → 0x12（byte8=1 立即采集）──应答 ≠ 3──► ABORT → EXIT 5
+[CONFIGURE] 0x11（bit7=0, bit6=0, pre=0 [HIL-VERIFY]）→ sleep 30ms → 0x12（byte8=1 立即采集）──应答 ≠ 3──► ABORT → EXIT 5
 [STREAMING] 连续接收 order=1 追加写入各启用通道位缓冲
    ├─ 收到 order=6 且 payload[2]==1 ──────────► ABORT → EXIT 5 (STREAM_OVERFLOW)
    ├─ 各启用通道均收满 samples 或收到正常 order=6 ─► 结束采集
@@ -336,11 +339,11 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 - [x] 编写抓包规程 `tests/replay/fixtures/README.md` 覆盖标准场景（list/连接、PWM 开关与 `kill -9` 保持验证、Buffer 无触发采集、Buffer 边沿触发采集、触发超时后停止、RLE 采集；真机录制的 `.frames` 与 CSV 参考文件可在具备硬件环境时补入）。
 
 ### Gate 1：离线实现与单测（不接硬件）
-- [ ] `cmake --workflow --preset debug` 和 `--preset release` 均零错误、零告警。
-- [ ] `ctest --preset debug` 全部通过（debug / release workflow 已包含 test 步骤）。
-- [ ] 单测覆盖 `REQ-PROTO-03` 到 `REQ-PROTO-06`、4.5 的触发编码与组合拦截（含未启用通道设触发拦截）、4.6 的档位校验、4.7 的 PWM 量化与极值拦截、分块转置（含非零位偏移）、`REQ-CLI-04` 单位解析、`stats` 的精度与空边沿 `null` 边界（合成方波误差 ≤ 1 个采样）、`inspect` 的排序与截断。
-- [ ] Replay 测试：用合成帧 fixture（及已录制的真机 `.frames` fixture，若已补交）驱动完整 `capture` 状态机，得到的采样序列与参考真值（真机 fixture 以 GUI 导出的 CSV 为准，规避上游原始二进制导出的 `skip_bits & 7` 位偏移缺陷）逐采样一致；超时、中断、设备拒绝参数三条路径的退出码正确。
-- [ ] `grep` 检查：除 `src/core/sys_posix.*` 允许包含 `<unistd.h>` 与 `<csignal>`/`<signal.h>` 外，其余源码与测试中没有 `Q[A-Z]`、`<unistd.h>`、`<pthread.h>`、`iostream`；全仓 `src/` 与 `tests/` 中不存在 `0x80`、`0x82`–`0x86` 指令常量。
+- [x] `cmake --workflow --preset debug` 和 `--preset release` 均零错误、零告警。
+- [x] `ctest --preset debug` 全部通过（debug / release workflow 已包含 test 步骤）。
+- [x] 单测覆盖 `REQ-PROTO-03` 到 `REQ-PROTO-06`、4.5 的触发编码与组合拦截（含未启用通道设触发拦截）、4.6 的档位校验、4.7 的 PWM 量化与极值拦截、分块转置（含非零位偏移）、`REQ-CLI-04` 单位解析、`stats` 的精度与空边沿 `null` 边界（合成方波误差 ≤ 1 个采样）、`inspect` 的排序与截断。
+- [x] Replay 测试：用合成帧 fixture（及已录制的真机 `.frames` fixture，若已补交）驱动完整 `capture` 状态机，得到的采样序列与参考真值（真机 fixture 以 GUI 导出的 CSV 为准，规避上游原始二进制导出的 `skip_bits & 7` 位偏移缺陷）逐采样一致；超时、中断、设备拒绝参数三条路径的退出码正确（注：目前尚未录得真机抓包 fixture，当前仅以合成 fixture 验证）。
+- [x] `grep` 检查：除 `src/core/sys_posix.*` 允许包含 `<unistd.h>` 与 `<csignal>`/`<signal.h>` 外，其余源码与测试中没有 `Q[A-Z]`、`<unistd.h>`、`<pthread.h>`、`iostream`；全仓 `src/` 与 `tests/` 中不存在 `0x80`、`0x82`–`0x86` 指令常量。
 
 ### Gate 2：DL16 真机 Buffer 模式 HIL
 **夹具**：用杜邦线连 `PWM0→CH0`、`PWM1→CH1`，并共地。
@@ -389,6 +392,6 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 ---
 
 ## 附录 A：待决问题与已决记录
-1. `[HIL-VERIFY]` 汇总：见 `docs/DL16_PROTOCOL.md` 第 11 节（V1–V11）。其中 V6、V7（`0x87` 和 `kill -9` 进程退出对 PWM 的影响）决定 HIL 夹具是否需要启用 `--pwm0`/`--pwm1` 同进程备选方案，必须在 Gate 2 之前确认。阈值默认值暂定 `1.6 V`（对应上游 3.3V CMOS 预设），在 Gate 2 确认。
+1. `[HIL-VERIFY]` 汇总：见 `docs/DL16_PROTOCOL.md` 第 11 节（V1–V12）。其中 V6、V7（`0x87` 和 `kill -9` 进程退出对 PWM 的影响）决定 HIL 夹具是否需要启用 `--pwm0`/`--pwm1` 同进程备选方案，必须在 Gate 2 之前确认。阈值默认值暂定 `1.6 V`（对应上游 3.3V CMOS 预设），在 Gate 2 确认。
 2. 已决（v1.2）：summary 默认不输出；设备选择用 USB 端口路径；Stream 超限时报错退出。
 3. 已决（v1.4）：流式分块转置落盘（取消全量 `u16` 内存缓冲），`SealGuard` 仅包裹采集热路径；DL16 Plus（`level==1`）允许按普通版上限采集；`--channels` 默认 `0-15`、`--trigger` 默认 `none`，无触发时 `trigger_sample_index` 固定为 `0`。
