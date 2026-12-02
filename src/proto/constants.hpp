@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace atk::proto {
 
@@ -92,6 +93,11 @@ inline constexpr std::uint8_t k_usb_speed_3_0 = 3U;              // DL16_PROTOCO
 inline constexpr std::uint8_t k_trigger_ack_accepted = 3U;       // DL16_PROTOCOL.md §3.3
 inline constexpr std::uint8_t k_stream_complete_overflow = 1U;   // DL16_PROTOCOL.md §3.3
 
+// SPEC §4.1 型号识别（DL16_PROTOCOL.md §5.2 / §11 V11 / §12 Gate 2 实测冻结）：
+// order=2 payload[9..len-1] 型号字段实测恰为 4 字节 "DL16"（无 \0 填充，
+// 应答长度 13，`… 08 44 4c 31 36 00 0b`）；型号判断 = 非空且包含 "DL16"。
+inline constexpr std::string_view k_expected_model_substring = "DL16"; // DL16_PROTOCOL.md §12 V11
+
 // --- 通道、配置、触发、采样率与 PWM 常量（DL16_PROTOCOL.md §6, §7, §9）---
 inline constexpr std::size_t k_channel_count = 16U;              // DL16_PROTOCOL.md §7.2, §7.3
 inline constexpr std::size_t k_config_payload_len = 13U;         // DL16_PROTOCOL.md §7.1
@@ -105,10 +111,17 @@ inline constexpr std::int64_t k_decimal_micro_scale = 1'000'000; // 纯数学/�
 inline constexpr std::int64_t k_threshold_step_uv = 100'000;     // DL16_PROTOCOL.md §7.1 (0.1 V 步进)
 inline constexpr std::int64_t k_threshold_min_uv = -5'000'000;   // DL16_PROTOCOL.md §7.1 (-5.0 V)
 inline constexpr std::int64_t k_threshold_max_uv = 5'000'000;    // DL16_PROTOCOL.md §7.1 (+5.0 V)
+// SPEC §5.2 第 4 项 capture 默认阈值（DL16_PROTOCOL.md §12.5 Gate 3 真机冻结）：
+// 不带 --threshold 时 0x11 字节 1 = 0x10（+1.6 V），3.3 V CMOS PWM 信号
+// 频率/占空比测量误差 0，对 3.3 V 目标板兼容。
+inline constexpr std::int64_t k_default_threshold_uv = 1'600'000; // DL16_PROTOCOL.md §12.5
 inline constexpr std::uint64_t k_u40_max = (1ULL << 40U) - 1ULL; // DL16_PROTOCOL.md §7.1
 inline constexpr std::uint8_t k_nibble_enable_bit = 0x08U;       // DL16_PROTOCOL.md §7.3 bit3
 inline constexpr std::uint8_t k_trigger_immediate_yes = 1U;      // DL16_PROTOCOL.md §7.3 byte8=1（--trigger none，立即采集）
 inline constexpr std::uint8_t k_trigger_immediate_no = 0U;       // DL16_PROTOCOL.md §7.3 byte8=0（等待触发，AND 语义，§12.1）
+// SPEC §4.4/§7.2 Stream 触发前深度（DL16_PROTOCOL.md §7.1 / §11 V12 / §12.3 Gate 3
+// 真机冻结）：Stream 模式 0x11 帧字节 8–12 恒为 0（pre=0），流采集完整且逐采样无损。
+inline constexpr std::uint64_t k_stream_pre_trigger_depth = 0ULL; // DL16_PROTOCOL.md §12.3 V12
 
 // [CLI] 策略：最多 1 个边沿条件 + 任意个电平条件（其余组合在下发前拦截，退出码 2）。
 // 依据 DL16_PROTOCOL.md §12.1（2026-12-02 冻结）：多条件为 AND（E26/E27），而边沿∧边沿
@@ -124,6 +137,10 @@ inline constexpr std::uint64_t k_buffer_max_depth_rle = 10'000'000'000ULL;   // 
 inline constexpr std::uint64_t k_buffer_max_samples_no_rle = 62'500'000ULL;  // DL16_PROTOCOL.md §12（缓存按 16 通道均分：1e9 / 16）
 
 inline constexpr std::uint8_t k_pwm_channel_count = 2U;          // DL16_PROTOCOL.md §9
+// SPEC §4.7 PWM 时钟（DL16_PROTOCOL.md §9 / §11 V9 / §12 Gate 2 实测冻结）：
+// period = round(200e6 / f)；实测 100 kHz/30% 在 20 MHz 采样下高 3000 / 低 7000 ns
+// 误差 0，1 MHz=200、500 kHz=400 counts 整分频亦吻合（§12.3）。
+inline constexpr std::uint64_t k_pwm_clock_hz = 200'000'000ULL;  // DL16_PROTOCOL.md §12 V9
 inline constexpr std::uint8_t k_pwm0_enable_sel = 0x11U;         // DL16_PROTOCOL.md §9
 inline constexpr std::uint8_t k_pwm1_enable_sel = 0x21U;         // DL16_PROTOCOL.md §9
 inline constexpr std::uint8_t k_pwm0_disable_sel = 0x10U;        // DL16_PROTOCOL.md §9

@@ -1,7 +1,6 @@
 #include "proto/codec.hpp"
 
 #include "proto/constants.hpp"
-#include "proto/provisional.hpp"
 
 #include <algorithm>
 #include <array>
@@ -260,7 +259,7 @@ encode_config_payload(const CaptureConfigParams& params) noexcept {
     const std::uint64_t pre_depth =
         (params.mode == CaptureMode::buffer)
             ? (params.depth / 100ULL) * static_cast<std::uint64_t>(params.pre_trigger_pct)
-            : provisional::k_stream_pre_trigger_depth;
+            : k_stream_pre_trigger_depth;
 
     encoded.payload.at(0) = mode_byte;
     encoded.payload.at(1) = threshold->wire_byte;
@@ -331,8 +330,8 @@ encode_pwm_enable(std::uint8_t channel, std::uint64_t freq_hz,
     }
 
     // period = round_half_away_from_zero(200e6 / freq_hz)，全程精确整数运算
-    const std::uint64_t period_quot = provisional::k_pwm_clock_hz / freq_hz;
-    const std::uint64_t period_rem = provisional::k_pwm_clock_hz % freq_hz;
+    const std::uint64_t period_quot = k_pwm_clock_hz / freq_hz;
+    const std::uint64_t period_rem = k_pwm_clock_hz % freq_hz;
     const std::uint64_t period_u64 =
         period_quot + (((period_rem * 2ULL) >= freq_hz) ? 1ULL : 0ULL);
     if (period_u64 == 0ULL || period_u64 > std::numeric_limits<std::uint32_t>::max()) {
@@ -357,7 +356,7 @@ encode_pwm_enable(std::uint8_t channel, std::uint64_t freq_hz,
     result.period = period;
     result.high = high;
     result.actual_freq_hz =
-        static_cast<double>(provisional::k_pwm_clock_hz) / static_cast<double>(period);
+        static_cast<double>(k_pwm_clock_hz) / static_cast<double>(period);
     result.actual_duty_pct =
         (static_cast<double>(high) / static_cast<double>(period)) * 100.0;
     return result;
@@ -405,7 +404,7 @@ bool DeviceInfoReply::is_supported_dl16() const noexcept {
         return false;
     }
     const std::string_view name = model_view();
-    return !name.empty() && name.contains(provisional::k_expected_model_substring);
+    return !name.empty() && name.contains(k_expected_model_substring);
 }
 
 std::expected<DeviceInfoReply, ProtoError>

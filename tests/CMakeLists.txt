@@ -115,6 +115,13 @@ target_link_libraries(hil_trigger_probe PRIVATE atk_capture atk_hal_usb)
 add_executable(hil_stream_edge_check hil/stream_edge_check.cpp)
 atk_configure_target(hil_stream_edge_check)
 
+# Gate 3 C5 导出链真机逐边沿比对工具（真机 HIL 用独立可执行，不注册 CTest）：
+# 对真实导出文件（vcd/sr）经 sigrok-cli 读回的逐采样电平重构全部边沿，与
+# atk-cli inspect 同窗口 edges 逐条 1:1 比对（数量、t_ns、通道、方向），并
+# 核对 sigrok --show 采样率。由 tests/hil/run_gate3.sh G3-5 调用。
+add_executable(hil_export_edge_compare hil/export_edge_compare.cpp)
+atk_configure_target(hil_export_edge_compare)
+
 # Gate 3 C2 硬件 Stream 溢出判定探针（真机 HIL 用独立可执行，不注册 CTest）：
 # 绕开 atk-cli 主机侧守卫直接观测设备是否上报 order=6 payload[2]==1；可选在
 # 收到首批数据后停读 IN 端点一段可配置时长。仅手动运行。

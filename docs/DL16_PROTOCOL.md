@@ -24,7 +24,7 @@
 | OUT 端点 | `0x02`，Bulk，wMaxPacketSize 512 | `[SRC][DESC]` | `pv/usb/usb_control.cpp:L4` |
 | IN 端点 | `0x81`，Bulk，wMaxPacketSize 512 | `[SRC][DESC]` | `pv/usb/usb_control.cpp:L5` |
 
-**设备识别规则 `[CLI]`**：先按 VID/PID 过滤，然后必须走完第 5 节的握手，并以 MCU 应答 `buf[3]==0x61` 且 FPGA 信息应答中的名称字段（去除尾部 `\0`，精确字面量见 V11 `[HIL-VERIFY]`）为准确认型号；`level==1`（Plus）在 v1 允许接入并按普通版上限采集。iSerial 很可能是所有设备共用的固定字符串（只有一台样本，`[HIL-VERIFY]`），不得用来区分设备。
+**设备识别规则 `[CLI]`**：先按 VID/PID 过滤，然后必须走完第 5 节的握手，并以 MCU 应答 `buf[3]==0x61` 且 FPGA 信息应答中的名称字段（去除尾部 `\0`，**已冻结（第 12 节 Gate 2 实测）**：恰为 4 字节 `DL16`，见第 11 节 V11）为准确认型号；`level==1`（Plus）在 v1 允许接入并按普通版上限采集。iSerial 很可能是所有设备共用的固定字符串（只有一台样本，`[HIL-VERIFY]`），不得用来区分设备。
 
 ---
 
@@ -162,7 +162,7 @@ payload 中的偏移均从 payload 首字节开始计数。
 | 4 | 未使用 `[HIL-VERIFY]` |
 | 5, 6 | FPGA 版本 = `[5]×100 + [6]`，上游要求 ≥ 115（`ATK-Logic.pro:L15`） |
 | 7, 8 | 要求的最低上位机版本 = `[7]×100 + [8]`，上游 APP 版本为 1066（`ATK-Logic.pro:L13`） |
-| 9..len−1 | 型号名称，本地 8 位编码字符串（上游 `pv/draw/frameless_window.cpp:L602` 未硬编码比对字面量，精确字节见 V11 `[HIL-VERIFY]`） |
+| 9..len−1 | 型号名称，本地 8 位编码字符串（上游 `pv/draw/frameless_window.cpp:L602` 未硬编码比对字面量；**已冻结（第 12 节 Gate 2 实测）**：恰为 4 字节 `DL16`，无 `\0` 填充，见第 11 节 V11） |
 
 `[CLI]` 版本门限：FPGA 版本 < 115 或 `payload[2] != 1` 时返回 `NO_DEVICE` 并提示升级/恢复固件；`[7..8]` 只记录在 `list` 中，不拦截，因为 atk-cli 不是官方上位机，版本号体系不同。
 
@@ -207,7 +207,7 @@ payload 中的偏移均从 payload 首字节开始计数。
 | 1 | 阈值 | `bit7` 为符号位（V<0 时置 1），`bit6..0 = |qRound(V×10)|` | `L247-L251` |
 | 2 | 采样率码 | `selectHzIndex + 1`，即 7.4 节的序号 + 1 | `L253` |
 | 3–7 | 每通道深度 `depth` | u40 小端，= `setHz / 1000 × setTime_ms` | `L258-L260`；`pv/static/util.cpp:L183-L190` |
-| 8–12 | 触发前深度 `pre` | u40 小端；Buffer 模式 = `(u64)(depth/100 × pct)`（`depth/100` 为整数除法）；`[CLI][HIL-VERIFY]` Stream 模式固定 `pre = 0`（字节 8–12 恒为 `0`，见第 11 节 V12） | `L262-L264` |
+| 8–12 | 触发前深度 `pre` | u40 小端；Buffer 模式 = `(u64)(depth/100 × pct)`（`depth/100` 为整数除法）；`[CLI]` Stream 模式固定 `pre = 0`（字节 8–12 恒为 `0`；**已冻结**，见第 11 节 V12 与 §12.3） | `L262-L264` |
 
 阈值取整 `[SRC]`：上游的 Qt 版本不确定（`ATK-Logic.pro` 中没有锁定）。正半轴 `qRound(x) = floor(x+0.5)`，例如 1.65 V 编码为 17，0.25 V 编码为 3。负半轴遇到 .5 时，Qt5 向 +∞ 取整，Qt6 远离 0 取整，两者不同。`[CLI]` 统一采用"远离 0 取整"，并回显 `actual_threshold_v`。范围 −5.0 到 5.0 V（`qml/session/Session.qml:L110-L111`；`qml/session/content/SetContent.qml:L681-L682`）。
 
@@ -291,9 +291,9 @@ payload 中的偏移均从 payload 首字节开始计数。
 `[CLI]` Buffer `[READOUT]` 阶段总超时：
 - `总超时 = max(2 s, (samples − pre) / rate + 3 × samples / 20e6 s)`。`20e6` 为实测读出速率（约 20.5e6 行/s，与通道数无关，见 §12）；此前沿用上游 `pv/thread/thread_work.cpp:L89-L96` 的 `250e6` 吞吐常量（见 3.1 节），少通道时低估。
 
-`[HIL-VERIFY]`：
-- 等待触发期间，设备是否周期性发送 order 5？atk-cli 的"是否已触发"判定依赖它。
-- order 6 与 order 3 的先后顺序。
+`[HIL-VERIFY]`（均已冻结，见第 11 节与 §12.1）：
+- 等待触发期间，设备周期性发送 order 5（**已冻结 2026-12-02**：等待期间恒等于 `pre`、约 0.5 ms 一帧，采集期间爬升到 `depth`，§12.1）；
+- order 3 在数据回传前到达、order 6 为完成帧（**已冻结 2026-12-02**，§12.1 探针观测，第 11 节 V5）。
 
 ---
 
@@ -307,9 +307,9 @@ payload 中的偏移均从 payload 首字节开始计数。
 ### 8.2 推论
 - `0x87 0` 很可能会停掉 PWM 输出，所以 GUI 才刻意避开。
 - 在 PWM 运行时发 `0x87 1` 应当是安全的，因为 GUI 每次采集都这么做。
-- `[HIL-VERIFY]`（Gate 2 前必须确认）：
-  - (a) `0x87 0` 是否会停掉 PWM。
-  - (b) `0x87 1` 是否会打断正在运行的 PWM。
+- `[HIL-VERIFY]`（**均已冻结 2026-12-02**，见第 12 节 V6 行）：
+  - (a) `0x87 0` 是否会停掉 PWM：实测不会——休眠再唤醒后 PWM 仍以原配置输出；
+  - (b) `0x87 1` 是否会打断正在运行的 PWM：实测不会（PWM 运行中发 `0x87 1` 后采集测得输出不变）。
   - (c) **主机关闭 USB 句柄、进程退出后，PWM 是否继续输出**。HIL 用例依赖"`atk-cli pwm` 进程退出后，PWM 仍在输出"。注意：官方 GUI 点关闭窗口会在 `FramelessWindow::windowClose()`（`pv/draw/frameless_window.cpp:L261-L268`）主动下发 `CloseAllPWM()`、`0x18` 与 `0x87 0`，因此验证时必须用 `kill -9` 强杀 GUI 进程！
 
 ### 8.3 `[CLI]` 策略（同步修订 SPEC `REQ-HAL-01`，v1.5 依据 §12 实测更新）
@@ -329,7 +329,7 @@ payload 中的偏移均从 payload 首字节开始计数。
   - `period = qRound(200e6 / f)`。
   - `high = qRound(period × duty / 100)`。
 - 关闭：PWM0 发 `[0x10]`，PWM1 发 `[0x20]`。上游 `CloseAllPWM` 先发 `[0x20]` 再发 `[0x10]`。
-- 时钟：200 MHz，由公式推出。`[HIL-VERIFY]` 实测输出频率误差，用于确认时钟。
+- 时钟：200 MHz，由公式推出。**已冻结**（第 12 节 V9：100 kHz/30% 高 3000/低 7000 ns 误差 0；§12.3：1 MHz=200、500 kHz=400 counts 整分频吻合；§12.5：默认阈值采集 CH0/CH1 频率/占空比误差 0）。
 - GUI 的输入范围：
   - 频率为整数，单位可选 Hz / kHz / MHz；Hz、kHz 档上限 999，MHz 档上限 20，所以总范围是 1 Hz–20 MHz（`qml/session/content/SetContent.qml:L1053-L1075`）。
   - 占空比为整数 1–99%（`L1092-L1093`）。
@@ -360,13 +360,13 @@ payload 中的偏移均从 payload 首字节开始计数。
 | V2 | MCU 应答 `[7]`、order 2 `[4]` 的含义 | 抓包；只记录，不参与判定 | S1 |
 | V3 | 多通道触发是 AND 还是 OR，多个边沿条件同时设置的语义（**已冻结 2026-12-02**：多条件 AND，见 §12.1 E26/E27；边沿∧边沿几乎不可能同采样满足，CLI 拦截，见 E28；`B`=双沿可用，见 E33） | GUI 设 CH0 下降沿 + CH1 高电平（PWM0 50 kHz、PWM1 1 kHz）；再设 CH0 上升沿 + CH1 上升沿，观察触发点（已由探针实验替代） | S5 |
 | V4 | 等待触发期间是否周期性发送 order 5 | 无激励时进入等待，抓包 ≥ 3 s | S6 |
-| V5 | order 3 与 order 6 的到达顺序 | 抓包 | S4 |
+| V5 | order 3 与 order 6 的到达顺序 | **已冻结 2026-12-02**（§12.1 探针观测：order=3（trig_off / 每通道字节数）在数据回传前到达并被裁剪逻辑使用，order=6 为完成帧、完成后设备改连发 order=6 重复帧；Gate 2/3 全部 Buffer 采集 t=0 边沿逐一命中为等价回归） | S4 |
 | V6 | `0x87 0` / `0x87 1` 对 PWM 的影响 | PWM0 开启后，GUI 执行一次采集，用另一台仪器或 DL16 自身的 CH 观察 PWM | S2、S4 |
 | V7 | 关闭 USB 句柄、进程退出后，PWM 是否持续输出 | GUI 开 PWM0 后用 `kill -9` 强杀 GUI（避开 `windowClose()` 主动关 PWM），观察 PWM | S2 |
 | V8 | 设备序列号是否全部为 `ATK22` | 有第 2 台设备时用 `lsusb -v` | — |
-| V9 | PWM 时钟是否为 200 MHz | 在 HIL-02 中测得频率误差 ≤ 1% 即视为通过 | Gate 2 |
+| V9 | PWM 时钟是否为 200 MHz | **已冻结**（§12 V9：100 kHz/30% 误差 0；§12.3：1 MHz=200、500 kHz=400 counts 整分频；§12.5：默认阈值采集误差 0） | Gate 2 |
 | V10 | 0.1 V 阈值步进与 ±5 V 的边界是否被固件接受 | 抓包看 `0x11` 字节 1；GUI 设 −5.0、5.0 | S3 |
-| V11 | `order=2` `payload[9..len-1]` 型号字符串的精确字节与 `\0` 填充 | 抓包提取 `order=2` 原始字节 | S1 |
+| V11 | `order=2` `payload[9..len-1]` 型号字符串的精确字节与 `\0` 填充 | **已冻结 2026-12-02**（Gate 2 真机，见 §12）：型号为 4 字节 `DL16`，无 `\0` 填充（order=2 长度 13）；最低上位机版本 `[7..8]` = 1108 | S1（由真机握手读取替代） |
 | V12 | Stream 模式下 `0x11` 帧字节 8–12（触发前深度 `pre`）是否为 `0` | **已冻结 2026-12-03**（Gate 3 真机实测，见 §12.3）：`atk-cli` Stream 模式下发的 `0x11` 字节 8–12 恒为 `00×5`，且流采集完整、逐采样无损，`pre = 0` 有效。抓包核对由 `--log-level debug` 回显的下发载荷完成 | S8（由真机 Stream 采集 + debug 载荷回显替代） |
 
 ## 12. Gate 2 真机实测记录（2026-12-02，DL16 普通版，MCU 1.9，FPGA 2.22，USB 2.0，端口 `1-2`）
@@ -560,3 +560,29 @@ atk-cli capture --out /tmp/x.bin --mode stream --rate 100M --samples 500M \
 3 次运行全部退出 5 `STREAM_OVERFLOW`（`"error":{"code":"STREAM_OVERFLOW","message":"device reported stream overflow"}`），无 `.bin`/`.meta.json`/`.tmp` 残留，墙钟约 10.9 s；每次紧接的正常 Stream 采集（20 MHz × 16 ch × 2M 点，无插拔、无 reset）退出 0、`captured_samples=2000000`、无损。已固化到 `tests/hil/run_gate3.sh` G3-4。
 
 **Gate 3 §8 第 2 项（人为制造超带宽或超容 → 退出 5 STREAM_OVERFLOW）的真机判据已满足**：exit 5 由设备侧 order=6 payload[2]==1 驱动（非主机侧守卫），且设备在每次溢出后完全恢复。
+
+### 12.5 Gate 3 第三轮：导出链真机逐边沿比对、默认阈值与暂定常量冻结（2026-12-03，MCU 1.9 / FPGA 2.22，端口 `1-2`）
+
+**工具**：atk-cli debug 构建（ASan/UBSan）；脚本 `tests/hil/run_gate3.sh`（新增 G3-5/G3-6）；逐边沿比对工具 `tests/hil/hil_export_edge_compare`（不进 ctest）——读 `atk-cli inspect --json`（`--limit 10000`）并断言 `truncated == false` 且 edges 数 == `total_edges_in_window`；读 `sigrok-cli --show` 采样率与 `-O csv:header=false` 的逐采样电平；把 sigrok 采样序号按“窗口起点采样 + 采样周期”换算为相对触发的 t_ns（窗口首样本的前沿检测电平取自 inspect 对单样本探针窗口的 `levels_at_from`，与 `analyze` 的前沿检测语义一致），与 inspect edges 逐条 1:1 比对（数量、t_ns、通道、方向全等）。夹具 `PWM0→CH0` 1 MHz/50%、`PWM1→CH1` 500 kHz/30%。
+
+**G3-5：真实 Buffer（硬件触发）+ Stream 采集 × vcd/sr 导出链（C5）**（完整运行 `run_gate3.sh` 6/6 通过）:
+
+| 采集（退出 0） | 导出（同窗口、同通道子集） | 比对结果 |
+| :--- | :--- | :--- |
+| Buffer：`--rate 20M --samples 2M --channels 0,1,3 --trigger 0:rising --pre-trigger 10`；`triggered=true`、`trigger_sample_index=200000`、`trigger_source="hardware"` | vcd 与 sr，`--channels 0,1 --from -25us --to 25us`（**含负时间与 t=0**） | 各 1001 窗口采样；**151 条边沿 1:1 全等**；sigrok `--show` 采样率 == 20 MHz（比对 423 / 428 ms） |
+| Stream：`--mode stream --rate 20M --samples 2M --channels 0,1,3`；`trigger_sample_index=0` | vcd 与 sr，`--channels 0,3`（**非连续子集**）`--from 8us --to 108us` | 各 2001 窗口采样；**200 条边沿 1:1 全等**；采样率 == 20 MHz（416 / 410 ms） |
+
+判定还覆盖：csv 首行电平 == inspect `levels_at_from`；窗口边沿数（151 / 200）远小于 `--limit 10000`，`truncated == false`。**结论（C5）**：真实采集数据的 vcd/sr 导出经 sigrok-cli 读回后，同一窗口内每一条边沿（t_ns、通道、方向、总数）与 `atk-cli inspect` 完全一致。SPEC §8 Gate 3 第 3 项中“vcd/sr 导出链”的真机部分已满足；UART/I2C/SPI 协议解码仍待外部激励源。
+
+**G3-6：默认阈值冻结证据（SPEC §5.2 capture `--threshold` 默认 1.6 V）**：PWM0 1 MHz/50%、PWM1 500 kHz/30% 开启后，**不带 `--threshold`** 执行 `capture --rate 20M --samples 2M --channels 0,1 --trigger none --summary --json`：退出 0；`config.threshold_v=1.6`、`config.actual_threshold_v=1.6`；debug 回显待下发 `0x11` 载荷 `80 10 06 80 84 1e 00 00 40 0d 03 00 00`（字节 1=`10` 即 +1.6 V；Buffer、20 MHz、depth=2M、pre=200000）；summary：CH0 1000000 Hz / 50%、CH1 500000 Hz / 30%（高/低游程 min==max，对 PWM 设定值频率/占空比误差全 0）。3.3 V CMOS PWM 信号在默认 1.6 V 阈值下零误差 → **默认阈值冻结**（V9 同轮复核：1 MHz=200、500 kHz=400 counts 整分频吻合 200 MHz 时钟）。
+
+**暂定常量冻结汇总**（原 `src/proto/provisional.hpp` 四项全部移入 `src/proto/constants.hpp`，`provisional.hpp` 自此为空，行为不变）：
+
+| 常量 | 值 | 证据 |
+| :--- | :--- | :--- |
+| `k_expected_model_substring` | `"DL16"` | V11（§12 Gate 2 实测：order=2 型号字段恰 4 字节 `DL16`） |
+| `k_stream_pre_trigger_depth` | `0` | V12（§12.3：Stream `0x11` 字节 8–12 恒 `00×5`，流采集完整无损） |
+| `k_pwm_clock_hz` | `200 MHz` | V9（§12：100 kHz/30% 误差 0；§12.3 整分频复核；§12.5 默认阈值采集误差 0） |
+| `k_default_threshold_uv` | `1600000` | 本节 G3-6（默认阈值下 PWM0/PWM1 频率/占空比误差 0；§12.1 变体记录字节 1=`10`） |
+
+**PWM 异常第二次复发（器件行为，§12「PWM 一次性异常」补充）**：本轮连续两次完整脚本运行中，PWM0 在首轮 enable 后进入异常态：period 寄存器 200→192 counts（输出 ≈1.0417 MHz），**high 恰为设定值 100 counts**（占空比 52.08%）；异常贯穿 G3-1..G3-3 的 10 次采集与多次休眠/唤醒（100 MHz 采样下周期恒 96 采样 min==max、20 MHz 下均值恰 19.2 采样），采集数据本身无损（CH1 恒精确 200/40 采样）。随后的 PWM 重写（后续用例的 enable）恢复正常。同轮探针中 PWM1 曾一次完全无输出（CH1 恒 0），重新 enable 即恢复。与 §12 首次异常（100 kHz→114.9 kHz，high 精确、period 变短）同签名：**high 寄存器精确、period 寄存器变短**；触发条件未定位（直接重复 enable 与 disable→enable 均出现过，多次手工序列亦未复现），属器件/固件行为而非 atk-cli 数据通路缺陷。`run_gate3.sh` 因此新增 `pwm_ensure` 夹具自检：enable 后用 2M 采样 Stream 采集核对频率，不吻合则重写 PWM（最多 3 次）；加入后完整运行 6/6 通过。

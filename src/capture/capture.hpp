@@ -15,7 +15,6 @@
 #include "proto/codec.hpp"
 #include "proto/constants.hpp"
 #include "proto/frame_parser.hpp"
-#include "proto/provisional.hpp"
 #include "storage/capture_writer.hpp"
 #include "storage/sha256.hpp"
 
@@ -68,7 +67,7 @@ struct CaptureRequest {
     std::uint64_t sample_rate_hz{0ULL};
     std::uint64_t samples{0ULL};
     std::uint16_t enabled_channel_mask{0xFFFFU};
-    std::int64_t threshold_uv{proto::provisional::k_default_threshold_uv};
+    std::int64_t threshold_uv{proto::k_default_threshold_uv};
     std::array<proto::TriggerTerm, proto::k_channel_count> trigger_terms{};
     std::size_t trigger_term_count{0U};
     bool immediate_trigger{true};
