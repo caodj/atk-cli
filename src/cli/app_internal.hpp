@@ -4,9 +4,11 @@
 // CLI 子命令共享内部工具（仅限 src/cli/*.cpp 包含）
 // ============================================================================
 
+#include "analyze/analyze.hpp"
 #include "capture/capture.hpp"
 #include "cli/app.hpp"
 #include "cli/exit_code.hpp"
+#include "cli/json_writer.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -58,10 +60,23 @@ consume_option_value(std::span<const std::string_view> args, std::size_t& idx,
 [[nodiscard]] std::expected<void, capture::CaptureError>
 reject_flag_value(std::optional<std::string_view> inline_val, std::string_view opt_name) noexcept;
 
+void append_int(std::string& dst, std::int64_t value) noexcept;
 void append_uint(std::string& dst, std::uint64_t value) noexcept;
 void append_double(std::string& dst, double value) noexcept;
 
+void write_channel_stats_map_json(JsonWriter& writer, std::string_view field_name,
+                                  std::span<const analyze::ChannelStats> channels) noexcept;
+
+void write_channel_stats_text(const OutputConfig& cfg,
+                              std::span<const analyze::ChannelStats> channels) noexcept;
+
 [[nodiscard]] ExitCode run_capture_command(std::span<const std::string_view> args,
+                                           const CliContext& ctx) noexcept;
+
+[[nodiscard]] ExitCode run_stats_command(std::span<const std::string_view> args,
+                                         const CliContext& ctx) noexcept;
+
+[[nodiscard]] ExitCode run_inspect_command(std::span<const std::string_view> args,
                                            const CliContext& ctx) noexcept;
 
 [[nodiscard]] ExitCode run_list_command(std::span<const std::string_view> args,

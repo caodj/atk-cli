@@ -1,3 +1,4 @@
+#include "analyze/analyze.hpp"
 #include "capture/capture.hpp"
 #include "cli/app.hpp"
 #include "cli/app_internal.hpp"
@@ -7,6 +8,7 @@
 #include "core/sys_posix.hpp"
 #include "proto/codec.hpp"
 #include "proto/constants.hpp"
+#include "storage/capture_reader.hpp"
 
 #include <array>
 #include <cstddef>
@@ -17,6 +19,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace atk::cli::detail {
 namespace {
@@ -39,6 +42,7 @@ constexpr std::string_view k_capture_help =
     "  --rle auto|on|off             RLE compression mode (default: auto)\n"
     "  --timeout-ms <ms>             trigger/read timeout in milliseconds (default: 5000)\n"
     "  --max-bytes <n>               max disk & RAM budget, SI or KiB/MiB/GiB (default: 256MiB)\n"
+    "  --summary                     include per-channel timing summary in output\n"
     "  --device <usb-path>           USB port path selector\n"
     "  --replay <file.frames>        offline replay fixture (non-default; Gate 1 testing)\n"
     "  --json                        emit a single JSON object on stdout\n"
@@ -51,6 +55,7 @@ struct ParsedCaptureArgs {
     bool has_rate{false};
     bool has_samples{false};
     bool has_duration{false};
+    bool summary{false};
     std::int64_t duration_ns{0};
     std::string_view trigger_text{"none"};
     std::string_view device_path;
@@ -360,6 +365,23 @@ dispatch_capture_option(std::string_view name, std::string_view value,
     return std::unexpected(make_error(ErrorCode::invalid_args, msg));
 }
 
+[[nodiscard]] std::expected<bool, capture::CaptureError>
+try_apply_capture_flag(std::string_view name, std::optional<std::string_view> inline_val,
+                       ParsedCaptureArgs& parsed) noexcept {
+    if (name != "--json" && name != "--summary") {
+        return false;
+    }
+    if (const auto flag_ok = reject_flag_value(inline_val, name); !flag_ok.has_value()) {
+        return std::unexpected(flag_ok.error());
+    }
+    if (name == "--json") {
+        parsed.output.json = true;
+    } else {
+        parsed.summary = true;
+    }
+    return true;
+}
+
 [[nodiscard]] std::expected<void, capture::CaptureError>
 parse_all_capture_args(std::span<const std::string_view> args, ParsedCaptureArgs& parsed) noexcept {
     for (std::size_t idx = 0U; idx < args.size(); ++idx) {
@@ -368,12 +390,11 @@ parse_all_capture_args(std::span<const std::string_view> args, ParsedCaptureArgs
         std::optional<std::string_view> inline_val;
         split_option(token, name, inline_val);
 
-        if (name == "--json") {
-            const auto flag_ok = reject_flag_value(inline_val, name);
-            if (!flag_ok.has_value()) {
-                return std::unexpected(flag_ok.error());
-            }
-            parsed.output.json = true;
+        const auto flag_res = try_apply_capture_flag(name, inline_val, parsed);
+        if (!flag_res.has_value()) {
+            return std::unexpected(flag_res.error());
+        }
+        if (*flag_res) {
             continue;
         }
         if (!name.starts_with("--")) {
@@ -446,8 +467,8 @@ finalize_required_capture_fields(ParsedCaptureArgs& parsed) noexcept {
 }
 
 void write_capture_json(const OutputConfig& out_cfg, const capture::ValidatedCaptureConfig& config,
-                        const capture::CaptureResult& result,
-                        std::string_view trigger_text) noexcept {
+                        const capture::CaptureResult& result, std::string_view trigger_text,
+                        const analyze::StatsResult* summary) noexcept {
     const std::string meta_path = std::string{config.output_bin_path} + ".meta.json";
     const double threshold_v = static_cast<double>(config.threshold_uv) /
                                static_cast<double>(proto::k_decimal_micro_scale);
@@ -499,12 +520,17 @@ void write_capture_json(const OutputConfig& out_cfg, const capture::ValidatedCap
     writer.field_string("output_meta", meta_path);
     writer.end_object();
 
+    if (summary != nullptr) {
+        write_channel_stats_map_json(writer, "summary", summary->channels);
+    }
+
     writer.end_object();
     writer.newline();
 }
 
 void write_capture_text(const OutputConfig& out_cfg, const capture::ValidatedCaptureConfig& config,
-                        const capture::CaptureResult& result) noexcept {
+                        const capture::CaptureResult& result,
+                        const analyze::StatsResult* summary) noexcept {
     std::string line{"capture ok: mode="};
     line.append((config.mode == proto::CaptureMode::buffer) ? "buffer" : "stream");
     line.append(" rate=");
@@ -521,6 +547,25 @@ void write_capture_text(const OutputConfig& out_cfg, const capture::ValidatedCap
     line.append(config.output_bin_path);
     line.append("\n");
     write_text(line, out_cfg.out);
+    if (summary != nullptr) {
+        write_channel_stats_text(out_cfg, summary->channels);
+    }
+}
+
+[[nodiscard]] std::expected<analyze::StatsResult, capture::CaptureError>
+compute_capture_summary(const capture::ValidatedCaptureConfig& validated) noexcept {
+    auto input = storage::open_capture_input(validated.output_bin_path, false);
+    if (!input.has_value()) {
+        return std::unexpected(
+            make_error(ErrorCode::corrupt_input, storage::describe_read_error(input.error())));
+    }
+    auto stats = analyze::compute_stats(*input, validated.enabled_channels_span(),
+                                        analyze::k_default_glitch_max_samples);
+    if (!stats.has_value()) {
+        return std::unexpected(
+            make_error(ErrorCode::internal, "failed to compute --summary statistics"));
+    }
+    return std::move(*stats);
 }
 
 [[nodiscard]] ExitCode execute_validated_capture(const ParsedCaptureArgs& parsed,
@@ -557,11 +602,23 @@ void write_capture_text(const OutputConfig& out_cfg, const capture::ValidatedCap
         return cap_res.error().exit_code();
     }
 
+    std::optional<analyze::StatsResult> summary_stats;
+    if (parsed.summary) {
+        auto sum_res = compute_capture_summary(validated);
+        if (!sum_res.has_value()) {
+            emit_error(parsed.output, "capture", sum_res.error());
+            return sum_res.error().exit_code();
+        }
+        summary_stats = std::move(*sum_res);
+    }
+
     log_line(parsed.output, LogLevel::info, "capture: completed");
+    const analyze::StatsResult* summary_ptr =
+        summary_stats.has_value() ? &(*summary_stats) : nullptr;
     if (parsed.output.json) {
-        write_capture_json(parsed.output, validated, *cap_res, parsed.trigger_text);
+        write_capture_json(parsed.output, validated, *cap_res, parsed.trigger_text, summary_ptr);
     } else {
-        write_capture_text(parsed.output, validated, *cap_res);
+        write_capture_text(parsed.output, validated, *cap_res, summary_ptr);
     }
     return ExitCode::ok;
 }

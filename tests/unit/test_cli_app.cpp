@@ -4,7 +4,7 @@
 // 覆盖：
 // - SPEC §5.1 全部 ErrorCode -> ExitCode / error.code / retryable 映射表；
 // - 全局 --help/-h/--version 与各子命令 --help/-h；
-// - 未知子命令与推迟子命令（export / stats / inspect）；
+// - 未知子命令与推迟子命令（export）；
 // - 准则 8：capture 全部非法参数组合与预算超限均返回退出码 2 且绝不触发工厂；
 // - REQ-CLI-04 经由 CLI 可达的全部正例与反例（SI/二进制后缀、小数余数、时间单位、
 //   负时间、--duration 整除校验）；
@@ -318,16 +318,35 @@ void test_help_version_and_deferred() {
                      "unknown command --json exits 2");
     assert_single_json_line(unknown_json.out_text);
 
-    for (const std::string_view deferred : {"export", "stats", "inspect"}) {
-        const auto res = invoke_cli({"atk-cli", deferred, "--json"});
+    const auto exp_res = invoke_cmdline("export --json");
+    atk::test::check(exp_res.exit_code == atk::cli::ExitCode::invalid_args &&
+                         exp_res.total_factory_calls() == 0U,
+                     "deferred export exits 2 without touching factory");
+    assert_single_json_line(exp_res.out_text);
+    atk::test::check(exp_res.out_text.contains("\"INVALID_ARGS\""), "export error code");
+    atk::test::check(exp_res.out_text.contains("Gate 3"), "export mentions Gate 3");
+
+    for (const std::string_view bad_analyze : {
+             "stats --json",
+             "stats --in <empty> --json",
+             "stats --in /tmp/a.bin --glitch-max-samples -1 --json",
+             "stats --in /tmp/a.bin --channels 16 --json",
+             "stats --in /tmp/a.bin --no-verify=1 --json",
+             "inspect --json",
+             "inspect --in /tmp/a.bin --from 0ns --json",
+             "inspect --in /tmp/a.bin --from 1us --to 0ns --json",
+             "inspect --in /tmp/a.bin --from 0ns --to 1us --limit 0 --json",
+             "inspect --in /tmp/a.bin --from 0ns --to 1us --limit 10001 --json",
+             "inspect --in /tmp/a.bin --from 0ns --to 1us --limit 1.5 --json",
+             "capture --out /tmp/x.bin --rate 20M --samples 100 --summary=1 --json",
+         }) {
+        const auto res = invoke_cmdline(bad_analyze);
         atk::test::check(res.exit_code == atk::cli::ExitCode::invalid_args &&
                              res.total_factory_calls() == 0U,
-                         "deferred subcommand exits 2 without touching factory");
+                         "invalid stats/inspect/summary args exit 2 without touching factory");
         assert_single_json_line(res.out_text);
-        atk::test::check(res.out_text.contains("\"INVALID_ARGS\""), "deferred error code");
+        atk::test::check(res.out_text.contains("\"INVALID_ARGS\""), "expected INVALID_ARGS");
     }
-    const auto exp_res = invoke_cmdline("export --json");
-    atk::test::check(exp_res.out_text.contains("Gate 3"), "export mentions Gate 3");
 }
 
 void assert_rejected_no_device(std::string_view cmdline, std::string_view expected_code,

@@ -35,8 +35,8 @@ constexpr std::string_view k_global_usage =
     "  reset      stop capture, disable PWM, and reset FPGA state\n"
     "  pwm        configure onboard PWM0 / PWM1 output\n"
     "  capture    capture digital channels to .bin + .meta.json\n"
-    "  stats      compute channel timing statistics (coming in R4)\n"
-    "  inspect    inspect edges in a time window (coming in R4)\n"
+    "  stats      compute per-channel timing statistics\n"
+    "  inspect    inspect signal edges in a time window\n"
     "  export     export capture to VCD or sigrok .sr (deferred to Gate 3)\n"
     "\n"
     "global options:\n"
@@ -51,18 +51,6 @@ constexpr std::string_view k_export_help =
     "usage: atk-cli export --in <bin-path> --format vcd|sr --out <path> [options]\n"
     "\n"
     "note: export is deferred to Gate 3 (docs/SPEC.md section 8).\n";
-
-constexpr std::string_view k_stats_help =
-    "usage: atk-cli stats --in <bin-path> [--channels <list>] [--glitch-max-samples <n>]\n"
-    "                     [--no-verify] [--json] [--log-level <level>]\n"
-    "\n"
-    "note: stats is not yet implemented in this build.\n";
-
-constexpr std::string_view k_inspect_help =
-    "usage: atk-cli inspect --in <bin-path> --from <t> --to <t> [--channels <list>]\n"
-    "                       [--limit <n>] [--no-verify] [--json] [--log-level <level>]\n"
-    "\n"
-    "note: inspect is not yet implemented in this build.\n";
 
 [[nodiscard]] std::string_view log_level_tag(LogLevel level) noexcept {
     switch (level) {
@@ -279,6 +267,15 @@ reject_flag_value(std::optional<std::string_view> inline_val, std::string_view o
     return std::unexpected(make_error(ErrorCode::invalid_args, msg));
 }
 
+void append_int(std::string& dst, std::int64_t value) noexcept {
+    std::array<char, 32U> buf{};
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    const auto res = std::to_chars(buf.data(), buf.data() + buf.size(), value);
+    if (res.ec == std::errc{}) {
+        dst.append(buf.data(), static_cast<std::size_t>(res.ptr - buf.data()));
+    }
+}
+
 void append_uint(std::string& dst, std::uint64_t value) noexcept {
     std::array<char, 32U> buf{};
     // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
@@ -388,13 +385,10 @@ ExitCode run_cli(std::span<const std::string_view> args, const CliContext& ctx) 
                                     k_export_help, sub_args, resolved);
     }
     if (command == "stats") {
-        return run_deferred_command("stats", "stats subcommand is not yet implemented (planned R4)",
-                                    k_stats_help, sub_args, resolved);
+        return detail::run_stats_command(sub_args, resolved);
     }
     if (command == "inspect") {
-        return run_deferred_command("inspect",
-                                    "inspect subcommand is not yet implemented (planned R4)",
-                                    k_inspect_help, sub_args, resolved);
+        return detail::run_inspect_command(sub_args, resolved);
     }
 
     bool has_json = false;

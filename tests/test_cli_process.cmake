@@ -18,26 +18,27 @@ file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")
 
 function(assert_eq actual expected msg)
-    if(NOT "${actual}" STREQUAL "${expected}")
+    if("${actual}" STRLESS "${expected}" OR "${expected}" STRLESS "${actual}")
         message(FATAL_ERROR "ASSERTION FAILED (${msg}): expected '${expected}', got '${actual}'")
     endif()
 endfunction()
 
 function(assert_ne actual unexpected msg)
-    if("${actual}" STREQUAL "${unexpected}")
-        message(FATAL_ERROR "ASSERTION FAILED (${msg}): value unexpectedly equal to '${unexpected}'")
+    if(NOT "${actual}" STRLESS "${unexpected}" AND NOT "${unexpected}" STRLESS "${actual}")
+        message(FATAL_ERROR "ASSERTION FAILED (${msg}): value unexpectedly matches '${unexpected}'")
     endif()
 endfunction()
 
 function(assert_non_empty value msg)
-    if("${value}" STREQUAL "")
+    string(LENGTH "${value}" value_len)
+    if(value_len LESS 1)
         message(FATAL_ERROR "ASSERTION FAILED (${msg}): expected non-empty string")
     endif()
 endfunction()
 
 function(assert_contains haystack needle msg)
     string(FIND "${haystack}" "${needle}" found_pos)
-    if(found_pos EQUAL -1)
+    if(found_pos LESS 0)
         message(FATAL_ERROR "ASSERTION FAILED (${msg}): '${needle}' not found in '${haystack}'")
     endif()
 endfunction()
@@ -62,15 +63,11 @@ function(assert_single_json_stdout raw_stdout label)
     string(SUBSTRING "${raw_stdout}" 0 1 first_ch)
     math(EXPR last_idx "${raw_len} - 1")
     string(SUBSTRING "${raw_stdout}" ${last_idx} 1 last_ch)
-    if(NOT first_ch STREQUAL "{")
-        message(FATAL_ERROR "${label}: stdout does not start with '{': '${raw_stdout}'")
-    endif()
-    if(NOT last_ch STREQUAL "\n")
-        message(FATAL_ERROR "${label}: stdout does not end with newline: '${raw_stdout}'")
-    endif()
+    assert_eq("${first_ch}" "{" "${label}: stdout starts with '{'")
+    assert_eq("${last_ch}" "\n" "${label}: stdout ends with newline")
     string(SUBSTRING "${raw_stdout}" 0 ${last_idx} json_body)
     string(FIND "${json_body}" "\n" extra_nl)
-    if(NOT extra_nl EQUAL -1)
+    if(NOT extra_nl LESS 0)
         message(FATAL_ERROR "${label}: stdout contains more than one line: '${raw_stdout}'")
     endif()
     string(JSON root_type ERROR_VARIABLE parse_err TYPE "${json_body}")
@@ -241,6 +238,106 @@ assert_eq("${m1_cap}" "400" "f1 meta captured_samples")
 string(LENGTH "${m1_sha}" m1_sha_len)
 assert_eq("${m1_sha_len}" "64" "f1 meta sha256 length")
 assert_eq("${m1_ver}" "${VERSION}" "f1 meta atk_cli_version")
+
+# 不加 --summary 时不得包含 summary 字段
+string(JSON f1_no_sum ERROR_VARIABLE f1_no_sum_err TYPE "${out}" summary)
+assert_non_empty("${f1_no_sum_err}" "capture without --summary must omit summary field")
+
+# Fixture 1 加 --summary：输出 summary 对象，且与 stats --json 逐字段一致
+set(f1_sum_bin "${WORK_DIR}/f1_sum.bin")
+execute_process(COMMAND "${BIN}" capture
+    --replay "${FIXTURES_DIR}/synth_buffer_non_rle_offset.frames"
+    --out "${f1_sum_bin}"
+    --mode buffer --rate 20M --duration 20us --channels 0,3,8,15
+    --threshold 1.65 --trigger 0:rising --pre-trigger 10 --rle off
+    --summary --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE sum_out ERROR_VARIABLE err)
+assert_eq("${rc}" "0" "fixture 1 --summary capture exit 0")
+assert_single_json_stdout("${sum_out}" "fixture 1 --summary json")
+string(JSON sum_type TYPE "${sum_out}" summary)
+assert_eq("${sum_type}" "OBJECT" "capture --summary has summary object")
+string(JSON sum_ch0_edges GET "${sum_out}" summary 0 edges)
+string(JSON sum_ch0_idle GET "${sum_out}" summary 0 idle_level)
+string(JSON sum_ch0_glitches GET "${sum_out}" summary 0 glitches)
+string(JSON sum_ch15_edges GET "${sum_out}" summary 15 edges)
+
+# 对 replay 产出的 f1.bin 运行 stats --json 与 inspect --json（端到端进程级校验）
+execute_process(COMMAND "${BIN}" stats --in "${f1_bin}" --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE st_out ERROR_VARIABLE err)
+assert_eq("${rc}" "0" "stats on f1.bin exit 0")
+assert_single_json_stdout("${st_out}" "stats f1.bin json")
+string(JSON st_ok GET "${st_out}" ok)
+string(JSON st_cmd GET "${st_out}" command)
+string(JSON st_ch0_edges GET "${st_out}" channels 0 edges)
+string(JSON st_ch0_idle GET "${st_out}" channels 0 idle_level)
+string(JSON st_ch0_glitches GET "${st_out}" channels 0 glitches)
+string(JSON st_ch15_edges GET "${st_out}" channels 15 edges)
+assert_eq("${st_ok}" "ON" "stats ok true")
+assert_eq("${st_cmd}" "stats" "stats command")
+assert_eq("${st_ch0_edges}" "${sum_ch0_edges}" "stats ch0 edges matches capture --summary")
+assert_eq("${st_ch0_idle}" "${sum_ch0_idle}" "stats ch0 idle_level matches capture --summary")
+assert_eq("${st_ch0_glitches}" "${sum_ch0_glitches}" "stats ch0 glitches matches capture --summary")
+assert_eq("${st_ch15_edges}" "${sum_ch15_edges}" "stats ch15 edges matches capture --summary")
+
+# stats 请求未启用通道 -> 2 INVALID_ARGS
+execute_process(COMMAND "${BIN}" stats --in "${f1_bin}" --channels 0,1 --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE bad_st_out ERROR_VARIABLE err)
+assert_eq("${rc}" "2" "stats non-enabled channel exit 2")
+assert_single_json_stdout("${bad_st_out}" "stats non-enabled json")
+string(JSON bad_st_code GET "${bad_st_out}" error code)
+assert_eq("${bad_st_code}" "INVALID_ARGS" "stats non-enabled error code")
+
+# inspect --json 端到端校验（含负时间、levels_at_from、levels_at_t0、limit 截断）
+execute_process(COMMAND "${BIN}" inspect --in "${f1_bin}" --from -2us --to 5us --limit 3 --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE insp_out ERROR_VARIABLE err)
+assert_eq("${rc}" "0" "inspect on f1.bin exit 0")
+assert_single_json_stdout("${insp_out}" "inspect f1.bin json")
+string(JSON insp_ok GET "${insp_out}" ok)
+string(JSON insp_cmd GET "${insp_out}" command)
+string(JSON insp_edges_len LENGTH "${insp_out}" edges)
+string(JSON insp_total GET "${insp_out}" total_edges_in_window)
+string(JSON insp_trunc GET "${insp_out}" truncated)
+string(JSON insp_lvl_from_type TYPE "${insp_out}" levels_at_from)
+string(JSON insp_lvl_t0_type TYPE "${insp_out}" levels_at_t0)
+assert_eq("${insp_ok}" "ON" "inspect ok true")
+assert_eq("${insp_cmd}" "inspect" "inspect command")
+assert_eq("${insp_lvl_from_type}" "OBJECT" "inspect levels_at_from is OBJECT")
+assert_eq("${insp_lvl_t0_type}" "OBJECT" "inspect levels_at_t0 is OBJECT")
+if(insp_edges_len GREATER 3)
+    message(FATAL_ERROR "inspect edges length exceeded --limit 3: ${insp_edges_len}")
+endif()
+if(insp_total GREATER 3)
+    assert_eq("${insp_trunc}" "ON" "inspect truncated true when total > limit")
+endif()
+
+# 损坏输入进程级校验：缺失 .meta.json -> 6 CORRUPT_INPUT
+set(orphan_bin "${WORK_DIR}/orphan.bin")
+file(COPY_FILE "${f1_bin}" "${orphan_bin}")
+execute_process(COMMAND "${BIN}" stats --in "${orphan_bin}" --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE orph_out ERROR_VARIABLE err)
+assert_eq("${rc}" "6" "stats orphan bin exit 6")
+assert_single_json_stdout("${orph_out}" "stats orphan json")
+string(JSON orph_code GET "${orph_out}" error code)
+assert_eq("${orph_code}" "CORRUPT_INPUT" "stats orphan error code CORRUPT_INPUT")
+
+# SHA-256 篡改 -> 6 CORRUPT_INPUT，加 --no-verify 放行退出 0
+set(corrupt_meta "${f1_sum_bin}.meta.json")
+file(READ "${corrupt_meta}" orig_meta_txt)
+string(REGEX REPLACE "\"bin_sha256\":\"[0-9a-f]+\""
+    "\"bin_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\""
+    bad_sha_meta "${orig_meta_txt}")
+file(WRITE "${corrupt_meta}" "${bad_sha_meta}")
+execute_process(COMMAND "${BIN}" inspect --in "${f1_sum_bin}" --from -1us --to 1us --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE sha_out ERROR_VARIABLE err)
+assert_eq("${rc}" "6" "inspect sha mismatch exit 6")
+assert_single_json_stdout("${sha_out}" "inspect sha mismatch json")
+string(JSON sha_code GET "${sha_out}" error code)
+assert_eq("${sha_code}" "CORRUPT_INPUT" "inspect sha mismatch error code")
+
+execute_process(COMMAND "${BIN}" inspect --in "${f1_sum_bin}" --from -1us --to 1us --no-verify --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE sha_nv_out ERROR_VARIABLE err)
+assert_eq("${rc}" "0" "inspect sha mismatch with --no-verify exit 0")
+assert_single_json_stdout("${sha_nv_out}" "inspect sha --no-verify json")
 
 # Fixture 2: Buffer 无触发
 set(f2_bin "${WORK_DIR}/f2.bin")

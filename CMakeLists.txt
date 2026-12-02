@@ -123,14 +123,23 @@ atk_configure_target(atk_cli_lib)
 target_include_directories(atk_cli_lib PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(atk_cli_lib PRIVATE atk_core)
 
-# [L4] SHA-256 与流式分块转置原子落盘
+# [L4] SHA-256、流式分块转置原子落盘与受限 .meta.json 流式读入校验
 add_library(atk_storage STATIC
     src/storage/sha256.cpp
     src/storage/capture_writer.cpp
+    src/storage/capture_reader.cpp
 )
 atk_configure_target(atk_storage)
 target_include_directories(atk_storage PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(atk_storage PUBLIC atk_proto atk_cli_lib atk_core)
+
+# [L5] 离线分析引擎：stats / inspect
+add_library(atk_analyze STATIC
+    src/analyze/analyze.cpp
+)
+atk_configure_target(atk_analyze)
+target_include_directories(atk_analyze PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(atk_analyze PUBLIC atk_storage atk_proto atk_cli_lib atk_core)
 
 # [L3] Buffer / Stream 采集状态机与内存预算
 add_library(atk_capture STATIC
@@ -145,10 +154,11 @@ add_library(atk_cli_app STATIC
     src/cli/app.cpp
     src/cli/cmd_capture.cpp
     src/cli/cmd_device.cpp
+    src/cli/cmd_analyze.cpp
 )
 atk_configure_target(atk_cli_app)
 target_include_directories(atk_cli_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(atk_cli_app PUBLIC atk_capture atk_hal atk_storage atk_proto atk_cli_lib atk_core)
+target_link_libraries(atk_cli_app PUBLIC atk_analyze atk_capture atk_hal atk_storage atk_proto atk_cli_lib atk_core)
 
 # [L6] CLI 可执行文件
 add_executable(atk-cli
