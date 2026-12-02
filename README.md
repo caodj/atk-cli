@@ -17,7 +17,7 @@
 
 ## 文档
 
-- [`docs/AGENT_QUICKREF.md`](docs/AGENT_QUICKREF.md)：面向 AI Agent 的安装、接线、采集、分析、导出、协议解码与退出码恢复速查
+- [`docs/AGENT_CHEATSHEET.md`](docs/AGENT_CHEATSHEET.md)：面向 AI Agent 的安装、接线、采集、分析、导出、协议解码与退出码恢复速查
 - [`docs/SPEC.md`](docs/SPEC.md)：需求、CLI / JSON 契约、退出码、分阶段验收
 - [`docs/DL16_PROTOCOL.md`](docs/DL16_PROTOCOL.md)：USB 协议真值表（逐条带上游源码行号）
 - [`tests/replay/fixtures/README.md`](tests/replay/fixtures/README.md)：真机抓包规程、`.frames` 回放语义与合成 fixture 说明

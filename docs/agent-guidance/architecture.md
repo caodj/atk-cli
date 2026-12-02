@@ -15,6 +15,8 @@ src/cli/       [L6] arg parsing, JSON output, exit codes (exit_code.hpp)
 src/main.cpp   entry point
 tests/unit/    offline unit tests (one executable per test, check.hpp asserts)
 tests/replay/  recorded-USB-frame fixtures
+tests/sigrok/  sigrok-cli roundtrip/decode integration tests & waveform generator — Gate 3
+tests/quickref/ agent cheatsheet example runner & synthetic fixture generator (offline in ctest)
 tests/hil/     real-hardware scripts                                           — Gate 2
 packaging/     udev rule
 ```

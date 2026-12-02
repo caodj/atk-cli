@@ -2,7 +2,7 @@
 // 速查文档离线示例的合成输入生成器（tests/quickref）
 //
 // 在指定输出目录生成 4 组确定性 .bin + .meta.json 文件，供
-// tests/quickref/run_quickref_examples.sh offline 模式执行 docs/AGENT_QUICKREF.md
+// tests/quickref/run_quickref_examples.sh offline 模式执行 docs/AGENT_CHEATSHEET.md
 // 中的全部离线分析、导出与 sigrok-cli 解码示例：
 //   - cap.bin  : 20 MHz, CH0=100 kHz/50%（t=0 上升沿，period_ns=[10000,10000]）,
 //                CH1=100 kHz 延迟 350 ns 且带 ±50 ns 周期抖动（period_ns=[9950,10050]）

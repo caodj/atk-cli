@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# tests/quickref/run_quickref_examples.sh — docs/AGENT_QUICKREF.md 示例执行与覆盖率校验器
+# tests/quickref/run_quickref_examples.sh — docs/AGENT_CHEATSHEET.md 示例执行与覆盖率校验器
 #
 # 用法:
 #   tests/quickref/run_quickref_examples.sh <offline|device|install|udev> [workdir]
 #
 # 环境变量:
 #   ATK_CLI               被测 atk-cli 路径（默认 <repo>/build/release/atk-cli）
-#   QUICKREF_FIXTURE_GEN  合成输入生成器路径（默认 <dirname(ATK_CLI)>/tests/quickref_gen_fixtures）
+#   ATK_EX_FIXTURE_GEN    合成输入生成器路径（默认 <dirname(ATK_CLI)>/tests/quickref_gen_fixtures）
 #   ATK_SIGROK_CLI        可选覆盖 sigrok-cli 路径（设为空串可测试无 sigrok-cli 时的 SKIP 语义）
-#   ATK_QUICKREF_DOC      可选覆盖速查文档路径（默认 <repo>/docs/AGENT_QUICKREF.md）
-#   ATK_QR_TIMEOUT        单块超时秒数（默认 install=600，其余=120）
+#   ATK_EX_DOC            可选覆盖速查文档路径（默认 <repo>/docs/AGENT_CHEATSHEET.md）
+#   ATK_EX_TIMEOUT        单块超时秒数（默认 install=600，其余=120）
 #
 # 契约:
 #   - 按文档出现顺序依次在独立 bash 中执行带 `<!-- qr:<cat> id=<id> exit=<N> ... -->` 标记的
@@ -36,9 +36,9 @@ case "$MODE" in
 esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-DOC="${ATK_QUICKREF_DOC:-$ROOT/docs/AGENT_QUICKREF.md}"
+DOC="${ATK_EX_DOC:-$ROOT/docs/AGENT_CHEATSHEET.md}"
 CLI="${ATK_CLI:-$ROOT/build/release/atk-cli}"
-FIXTURE_GEN="${QUICKREF_FIXTURE_GEN:-$(dirname "$CLI")/tests/quickref_gen_fixtures}"
+FIXTURE_GEN="${ATK_EX_FIXTURE_GEN:-$(dirname "$CLI")/tests/quickref_gen_fixtures}"
 
 if [ "${ATK_SIGROK_CLI+set}" = "set" ]; then
     SIGROK_BIN="$ATK_SIGROK_CLI"
@@ -87,12 +87,12 @@ elif [ "$MODE" = "device" ]; then
     [ -x "$CLI" ] || { printf 'FATAL: atk-cli not executable: %s\n' "$CLI" >&2; exit 2; }
 fi
 
-export ATK_QR_ROOT="$ROOT"
-export ATK_QR_DOC="$DOC"
-export ATK_QR_MODE="$MODE"
-export ATK_QR_WORKDIR="$WORKDIR"
-export ATK_QR_CLI="$CLI"
-export ATK_QR_SIGROK="$SIGROK_BIN"
+export ATK_EX_ROOT="$ROOT"
+export ATK_EX_DOC="$DOC"
+export ATK_EX_MODE="$MODE"
+export ATK_EX_WORKDIR="$WORKDIR"
+export ATK_EX_CLI="$CLI"
+export ATK_EX_SIGROK="$SIGROK_BIN"
 
 python3 - <<'PY'
 import os
@@ -100,12 +100,12 @@ import re
 import subprocess
 import sys
 
-ROOT = os.environ["ATK_QR_ROOT"]
-DOC = os.environ["ATK_QR_DOC"]
-MODE = os.environ["ATK_QR_MODE"]
-WORKDIR = os.environ["ATK_QR_WORKDIR"]
-CLI = os.environ["ATK_QR_CLI"]
-SIGROK = os.environ["ATK_QR_SIGROK"]
+ROOT = os.environ["ATK_EX_ROOT"]
+DOC = os.environ["ATK_EX_DOC"]
+MODE = os.environ["ATK_EX_MODE"]
+WORKDIR = os.environ["ATK_EX_WORKDIR"]
+CLI = os.environ["ATK_EX_CLI"]
+SIGROK = os.environ["ATK_EX_SIGROK"]
 
 VALID_MODES = {"offline", "device", "install", "udev"}
 MARKER_RE = re.compile(r"^<!--\s*qr:([a-z0-9_-]+)\s+(.*?)\s*-->$")
@@ -316,7 +316,7 @@ def main():
     skip_count = 0
 
     default_timeout = 600 if MODE == "install" else 120
-    timeout_s = int(os.environ.get("ATK_QR_TIMEOUT", str(default_timeout)))
+    timeout_s = int(os.environ.get("ATK_EX_TIMEOUT", str(default_timeout)))
 
     for block in selected:
         bid = block["id"]
