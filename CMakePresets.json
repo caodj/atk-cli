@@ -22,8 +22,8 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "VULCAN_ENABLE_CLANG_TIDY": "ON",
-        "VULCAN_ENABLE_SANITIZERS": "ON"
+        "ATK_ENABLE_CLANG_TIDY": "ON",
+        "ATK_ENABLE_SANITIZERS": "ON"
       }
     },
     {
@@ -33,8 +33,8 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "VULCAN_ENABLE_CLANG_TIDY": "ON",
-        "VULCAN_ENABLE_SANITIZERS": "OFF"
+        "ATK_ENABLE_CLANG_TIDY": "ON",
+        "ATK_ENABLE_SANITIZERS": "OFF"
       }
     },
     {
@@ -44,8 +44,8 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "MaxPerf",
-        "VULCAN_ENABLE_CLANG_TIDY": "OFF",
-        "VULCAN_ENABLE_SANITIZERS": "OFF"
+        "ATK_ENABLE_CLANG_TIDY": "OFF",
+        "ATK_ENABLE_SANITIZERS": "OFF"
       }
     }
   ],
@@ -67,23 +67,85 @@
     {
       "name": "debug",
       "steps": [
-        { "type": "configure", "name": "debug" },
-        { "type": "build", "name": "debug" }
+        {
+          "type": "configure",
+          "name": "debug"
+        },
+        {
+          "type": "build",
+          "name": "debug"
+        },
+        {
+          "type": "test",
+          "name": "debug"
+        }
       ]
     },
     {
       "name": "release",
       "steps": [
-        { "type": "configure", "name": "release" },
-        { "type": "build", "name": "release" }
+        {
+          "type": "configure",
+          "name": "release"
+        },
+        {
+          "type": "build",
+          "name": "release"
+        },
+        {
+          "type": "test",
+          "name": "release"
+        }
       ]
     },
     {
       "name": "maxperf",
       "steps": [
-        { "type": "configure", "name": "maxperf" },
-        { "type": "build", "name": "maxperf" }
+        {
+          "type": "configure",
+          "name": "maxperf"
+        },
+        {
+          "type": "build",
+          "name": "maxperf"
+        },
+        {
+          "type": "test",
+          "name": "maxperf"
+        }
       ]
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "maxperf",
+      "configurePreset": "maxperf",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
     }
   ]
 }

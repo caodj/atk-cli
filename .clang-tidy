@@ -1,0 +1,41 @@
+---
+# 规则来源：AGENTS.md "Hard Coding Rules"。所有告警均视为错误。
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  clang-analyzer-*,
+  concurrency-*,
+  cppcoreguidelines-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  portability-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -readability-magic-numbers,
+  -misc-include-cleaner,
+  -misc-non-private-member-variables-in-classes,
+  -cppcoreguidelines-non-private-member-variables-in-classes,
+  -modernize-use-trailing-return-type,
+  -portability-avoid-pragma-once
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/(src|tests)/.*'
+CheckOptions:
+  # 函数规模：≤70 行、≤5 个参数、嵌套 ≤4
+  - { key: readability-function-size.LineThreshold,              value: 70 }
+  - { key: readability-function-size.ParameterThreshold,         value: 5 }
+  - { key: readability-function-size.NestingThreshold,           value: 4 }
+  # 认知复杂度 ≤15
+  - { key: readability-function-cognitive-complexity.Threshold,  value: 15 }
+  # 禁止单字母变量 / 参数 / 循环计数器
+  - { key: readability-identifier-length.MinimumVariableNameLength,    value: 2 }
+  - { key: readability-identifier-length.MinimumParameterNameLength,   value: 2 }
+  - { key: readability-identifier-length.MinimumLoopCounterNameLength, value: 2 }
+  - { key: readability-identifier-length.IgnoredVariableNames,         value: '' }
+  - { key: readability-identifier-length.IgnoredParameterNames,        value: '' }
+  - { key: readability-identifier-length.IgnoredLoopCounterNames,      value: '' }
+  # if/for/while 一律加花括号
+  - { key: readability-braces-around-statements.ShortStatementLines, value: 0 }
+...

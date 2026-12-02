@@ -63,14 +63,15 @@
 ### 3.1 目录结构
 ```text
 atk-cli/                          # 仓库根（独立 CMake 工程）
-├── AGENTS.md  CMakeLists.txt  CMakePresets.json  .clang-tidy
+├── AGENTS.md  README.md  CMakeLists.txt  CMakePresets.json  .clang-tidy  .clang-format
 ├── LICENSE  NOTICE  THIRD_PARTY_NOTICES.md
 ├── docs/
 │   ├── SPEC.md                   # 本文件
 │   └── DL16_PROTOCOL.md          # Gate 0 产物：协议真值表（逐条带源码行号）
 ├── packaging/99-atk-dl16.rules
-├── reference/atk-logic/          # 上游只读参考，不参与构建
+├── reference/atk-logic/          # 上游只读参考，不参与构建，不纳入 git（按 README 克隆）
 ├── src/
+│   ├── core/      # 跨层基础设施：alloc_guard（seal_allocator，REQ-ARCH-06）
 │   ├── proto/     # [L1] 帧编解码、CRC、2048 字节交织、RLE、触发/阈值/采样率编码、转置（纯内存）
 │   ├── hal/       # [L2] Transport 接口：usb/（libusb-1.0）与 replay/（离线回放）两种实现；signal_guard
 │   ├── capture/   # [L3] Buffer/Stream 状态机、超时、通道裁剪
@@ -79,7 +80,8 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 │   ├── cli/       # [L6] 参数解析、JSON 输出、退出码映射
 │   └── main.cpp
 └── tests/
-    ├── unit/      # 纯离线
+    ├── CMakeLists.txt  expect_result.cmake   # CTest 注册；退出码 / abort 断言脚本
+    ├── unit/      # 纯离线（每个测试一个可执行文件，check.hpp 断言）
     ├── replay/    # 用录制帧 fixture 驱动完整 capture 状态机
     └── hil/       # 真机脚本（PWM 环回）
 ```
@@ -309,7 +311,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 
 ### Gate 1：离线实现与单测（不接硬件）
 - [ ] `cmake --workflow --preset debug` 和 `--preset release` 均零错误、零告警。
-- [ ] `ctest --preset debug` 全部通过。
+- [ ] `ctest --preset debug` 全部通过（debug / release workflow 已包含 test 步骤）。
 - [ ] 单测覆盖 `REQ-PROTO-03` 到 `REQ-PROTO-06`、4.5 的触发编码与组合拦截、4.6 的档位校验、4.7 的 PWM 量化、转置、`stats` 的精度（用合成方波，误差 ≤ 1 个采样）、`inspect` 的截断。
 - [ ] Replay 测试：用 Gate 0 的 fixture 驱动完整 `capture`，得到的 `.bin` 要与 GUI 导出的数据逐位一致，超时、中断两条路径的退出码正确。
 - [ ] `grep` 检查：源码中没有 `Q[A-Z]`、`<unistd.h>`、`<pthread.h>`、`iostream`，也没有 `0x80`、`0x82`–`0x86` 指令常量。

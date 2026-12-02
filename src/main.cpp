@@ -1,98 +1,64 @@
-#include <atomic>
+// ============================================================================
+// atk-cli 入口（SPEC 第 5 节）
+//
+// 当前为 Gate 1 之前的骨架：仅支持 --help / --version，其余子命令尚未实现，
+// 按 SPEC 5.1 视为参数非法返回 EXIT_INVALID_ARGS。
+// 生命周期约定（SPEC REQ-ARCH-06）：参数解析 → 预分配 → seal_allocator() → 执行。
+// ============================================================================
+
+#include "cli/exit_code.hpp"
+#include "core/alloc_guard.hpp"
+
 #include <cstddef>
 #include <cstdio>
-#include <cstdlib>
-#include <new>
-#include <vector>
+#include <span>
+#include <string_view>
 
-namespace vulcan_cpp {
+namespace {
 
-// 仅在启动阶段为 false，封印后不可逆转
-std::atomic<bool> g_alloc_sealed{false};
+constexpr std::string_view k_usage =
+    "usage: atk-cli <command> [options]\n"
+    "\n"
+    "commands (docs/SPEC.md section 5.2):\n"
+    "  list | reset | pwm | capture | stats | inspect | export   (not implemented yet)\n"
+    "\n"
+    "options:\n"
+    "  --help       show this message\n"
+    "  --version    show version\n";
 
-void seal_allocator() noexcept {
-    g_alloc_sealed.store(true, std::memory_order_release);
+void write_out(std::string_view text, std::FILE* stream) noexcept {
+    static_cast<void>(std::fwrite(text.data(), 1, text.size(), stream));
 }
 
-[[nodiscard]] void* checked_alloc(std::size_t size, std::size_t alignment) noexcept {
-    if (g_alloc_sealed.load(std::memory_order_acquire)) {
-        // 严禁在此使用 std::cerr / std::cout（它们自身可能触发堆分配）
-        std::fputs("FATAL: Heap allocation attempted after allocator was sealed!\n", stderr);
-        std::abort();
+[[nodiscard]] atk::cli::ExitCode run(std::span<char* const> args) noexcept {
+    if (args.size() < 2) {
+        write_out(k_usage, stdout);
+        return atk::cli::ExitCode::ok;
     }
 
-    const std::size_t safe_size = (size == 0) ? 1 : size;
-
-    if (alignment <= alignof(std::max_align_t)) {
-        return std::malloc(safe_size);
+    const std::string_view command{args.subspan(1).front()};
+    if (command == "--help" || command == "-h") {
+        write_out(k_usage, stdout);
+        return atk::cli::ExitCode::ok;
+    }
+    if (command == "--version") {
+        write_out("atk-cli " ATK_CLI_VERSION "\n", stdout);
+        return atk::cli::ExitCode::ok;
     }
 
-    // C++17 std::aligned_alloc 要求 size 必须是 alignment 的整数倍
-    const std::size_t aligned_size = (safe_size + alignment - 1) & ~(alignment - 1);
-    return std::aligned_alloc(alignment, aligned_size);
+    write_out("atk-cli: unknown or not yet implemented command: ", stderr);
+    write_out(command, stderr);
+    write_out("\n", stderr);
+    return atk::cli::ExitCode::invalid_args;
 }
 
-} // namespace vulcan_cpp
+} // namespace
 
-// === 全局重载 operator new / delete ===
+int main(int argc, char* argv[]) {
+    const std::span<char* const> args{argv, static_cast<std::size_t>(argc)};
 
-void* operator new(std::size_t size) {
-    if (void* ptr = vulcan_cpp::checked_alloc(size, alignof(std::max_align_t))) {
-        return ptr;
-    }
-    std::abort();
-}
+    // 当前无需预分配；启动阶段结束即封印
+    atk::core::seal_allocator();
 
-void* operator new(std::size_t size, std::align_val_t alignment) {
-    if (void* ptr = vulcan_cpp::checked_alloc(size, static_cast<std::size_t>(alignment))) {
-        return ptr;
-    }
-    std::abort();
-}
-
-void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
-    return vulcan_cpp::checked_alloc(size, alignof(std::max_align_t));
-}
-
-void* operator new(std::size_t size, std::align_val_t alignment,
-                   const std::nothrow_t& /*tag*/) noexcept {
-    return vulcan_cpp::checked_alloc(size, static_cast<std::size_t>(alignment));
-}
-
-void operator delete(void* ptr) noexcept {
-    std::free(ptr);
-}
-
-void operator delete(void* ptr, std::size_t /*size*/) noexcept {
-    std::free(ptr);
-}
-
-void operator delete(void* ptr, std::align_val_t /*alignment*/) noexcept {
-    std::free(ptr);
-}
-
-void operator delete(void* ptr, std::size_t /*size*/, std::align_val_t /*alignment*/) noexcept {
-    std::free(ptr);
-}
-
-// === 使用示例 ===
-
-int main() {
-    // 1. 启动阶段：预分配所有需要的容量
-    std::vector<int> order_book;
-    order_book.reserve(1024);
-
-    // 2. 封印分配器，进入热路径
-    vulcan_cpp::seal_allocator();
-
-    // 3. 热路径安全操作：在预分配容量内写入，零堆分配
-    for (int index = 0; index < 1024; ++index) {
-        order_book.push_back(index);
-    }
-    std::puts("Hot path completed with zero allocations.");
-
-    // 4. 触发违规：第 1025 个元素导致 vector 扩容 -> 立即 abort
-    order_book.push_back(9999);
-
-    return 0;
+    return atk::cli::to_int(run(args));
 }

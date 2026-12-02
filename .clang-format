@@ -1,0 +1,14 @@
+---
+# 100 列、4 空格缩进、强制花括号（与 AGENTS.md 一致）
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 100
+PointerAlignment: Left
+InsertBraces: true
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: Empty
+NamespaceIndentation: None
+FixNamespaceComments: true
+IncludeBlocks: Regroup
+...

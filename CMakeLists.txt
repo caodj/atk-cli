@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(vulcan_cpp_project
+project(atk_cli
     VERSION 0.1.0
+    DESCRIPTION "Headless CLI for the ALIENTEK ATK-DL16 logic analyzer (docs/SPEC.md)"
     LANGUAGES CXX
 )
 
@@ -11,23 +12,23 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON) # 供 clang-tidy 与 IDE 使用
 
-option(VULCAN_ENABLE_CLANG_TIDY "Build with clang-tidy" ON)
-option(VULCAN_ENABLE_SANITIZERS "Enable ASan/UBSan in Debug builds" ON)
+option(ATK_ENABLE_CLANG_TIDY "Build with clang-tidy" ON)
+option(ATK_ENABLE_SANITIZERS "Enable ASan/UBSan in Debug builds" ON)
+option(ATK_BUILD_TESTS "Build unit tests (tests/)" ON)
 
-# === 1. 定义自定义构建模式：MaxPerf ===
-# 对标 Vulcan 的 maxperf profile（极致优化 + 本机指令集 + 链接时优化）
+# === 1. 自定义构建模式：MaxPerf（O3 + 本机指令集 + LTO） ===
 set(CMAKE_CXX_FLAGS_MAXPERF "-O3 -DNDEBUG -march=native" CACHE STRING "MaxPerf C++ flags" FORCE)
 set(CMAKE_EXE_LINKER_FLAGS_MAXPERF "" CACHE STRING "MaxPerf linker flags" FORCE)
 mark_as_advanced(CMAKE_CXX_FLAGS_MAXPERF CMAKE_EXE_LINKER_FLAGS_MAXPERF)
 
-# Release 模式：开启优化，同时保留有符号整数溢出检查（溢出直接 trap 崩溃，对标 Vulcan）
+# Release：开启优化，同时保留有符号整数溢出检查（溢出直接 trap）
 set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG -fsanitize=signed-integer-overflow -fsanitize-trap=signed-integer-overflow" CACHE STRING "Release C++ flags" FORCE)
 
 # === 2. 隔离的严格编译选项（仅作用于本项目代码） ===
-add_library(vulcan_strict_options INTERFACE)
+add_library(atk_strict_options INTERFACE)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    target_compile_options(vulcan_strict_options INTERFACE
+    target_compile_options(atk_strict_options INTERFACE
         -Wall
         -Wextra
         -Wpedantic
@@ -45,45 +46,63 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     )
 
     # Debug 模式下默认开启 ASan + UBSan
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND VULCAN_ENABLE_SANITIZERS)
-        target_compile_options(vulcan_strict_options INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
-        target_link_options(vulcan_strict_options INTERFACE -fsanitize=address,undefined)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND ATK_ENABLE_SANITIZERS)
+        target_compile_options(atk_strict_options INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(atk_strict_options INTERFACE -fsanitize=address,undefined)
     endif()
 elseif(MSVC)
-    target_compile_options(vulcan_strict_options INTERFACE
-        /W4 /WX /permissive- /GR- /EHs-c-
+    # v1 不支持 Windows（SPEC 第 1 节）；保留选项以便 v2 迁移
+    target_compile_options(atk_strict_options INTERFACE
+        /W4 /WX /permissive- /GR- /EHs-c- /utf-8
     )
 endif()
 
-# === 3. 集成 clang-tidy ===
-if(VULCAN_ENABLE_CLANG_TIDY)
-    find_program(CLANG_TIDY_EXE NAMES clang-tidy)
+# === 3. clang-tidy ===
+if(ATK_ENABLE_CLANG_TIDY)
+    find_program(CLANG_TIDY_EXE NAMES clang-tidy clang-tidy-19)
     if(CLANG_TIDY_EXE)
-        set(VULCAN_CLANG_TIDY_CMD "${CLANG_TIDY_EXE};--config-file=${CMAKE_SOURCE_DIR}/.clang-tidy")
+        set(ATK_CLANG_TIDY_CMD "${CLANG_TIDY_EXE};--config-file=${CMAKE_SOURCE_DIR}/.clang-tidy")
     else()
-        message(FATAL_ERROR "VULCAN_ENABLE_CLANG_TIDY is ON, but clang-tidy was not found.")
+        message(FATAL_ERROR "ATK_ENABLE_CLANG_TIDY is ON, but clang-tidy was not found.")
     endif()
 endif()
 
-# === 4. 业务可执行文件（示例） ===
-add_executable(app
+# 对本项目目标统一应用：严格选项 + include 根 + clang-tidy + MaxPerf LTO
+function(atk_configure_target target)
+    target_link_libraries(${target} PRIVATE atk_strict_options)
+    target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    if(ATK_CLANG_TIDY_CMD)
+        set_target_properties(${target} PROPERTIES CXX_CLANG_TIDY "${ATK_CLANG_TIDY_CMD}")
+    endif()
+    if(CMAKE_BUILD_TYPE STREQUAL "MaxPerf")
+        include(CheckIPOSupported)
+        check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
+        if(ipo_supported)
+            set_target_properties(${target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
+        else()
+            message(WARNING "IPO/LTO is not supported: ${ipo_error}")
+        endif()
+    endif()
+endfunction()
+
+# === 4. 业务目标（分层见 docs/SPEC.md 3.1） ===
+# [core] 堆分配封印等跨层基础设施
+add_library(atk_core STATIC
+    src/core/alloc_guard.cpp
+)
+atk_configure_target(atk_core)
+target_include_directories(atk_core PUBLIC ${PROJECT_SOURCE_DIR}/src)
+
+# [L6] CLI 可执行文件
+add_executable(atk-cli
     src/main.cpp
 )
+atk_configure_target(atk-cli)
+target_link_libraries(atk-cli PRIVATE atk_core)
+target_compile_definitions(atk-cli PRIVATE ATK_CLI_VERSION="${PROJECT_VERSION}")
 
-target_link_libraries(app PRIVATE vulcan_strict_options)
-
-# 仅对业务目标启用 clang-tidy
-if(VULCAN_CLANG_TIDY_CMD)
-    set_target_properties(app PROPERTIES CXX_CLANG_TIDY "${VULCAN_CLANG_TIDY_CMD}")
-endif()
-
-# MaxPerf 模式下开启 IPO / LTO（对标 fat LTO）
-if(CMAKE_BUILD_TYPE STREQUAL "MaxPerf")
-    include(CheckIPOSupported)
-    check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
-    if(ipo_supported)
-        set_target_properties(app PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
-    else()
-        message(WARNING "IPO/LTO is not supported: ${ipo_error}")
-    endif()
+# === 5. 测试 ===
+if(ATK_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
 endif()

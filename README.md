@@ -1,69 +1,69 @@
-# Vulcan-Style C++23 Project Template
+# atk-cli
 
-极度严格、性能优先的 C++23 工程模板。灵感源自 [TigerStyle](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md) 与 Rust 生态的 [Vulcan](https://github.com/deltartificial/vulcan)，专为金融交易系统、低延迟引擎、基础架构以及 AI 辅助编程场景设计。
+正点原子 **ATK-DL16** 逻辑分析仪的无头命令行工具（C++23，零 GUI / 零 Qt），面向 AI Coding Agent（Codex / Claude Code）与嵌入式开发者，完成"配置触发 → 捕获 → 统计 / 钻取 → 定位故障"的自动化闭环。
 
-核心优先级：**安全性 (Safety) > 性能 (Performance) > 开发体验 (DX)**。
+协议逻辑翻译自官方上位机 [alientek-openedv/atk-logic](https://github.com/alientek-openedv/atk-logic)（GPL-3.0），故本项目整体以 GPL-3.0 发布。
 
-## 特性概览
+## 状态
 
-- **零容忍静态检查**：`-Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow`，并全量启用 `.clang-tidy`（所有警告直接转为编译错误）。
-- **TigerStyle 复杂度阈值**：函数不超过 70 行、参数不超过 5 个、嵌套不超过 4 层、认知复杂度不超过 15、禁止递归、禁止单字母变量名。
-- **零异常 / 零 RTTI**：默认开启 `-fno-exceptions -fno-rtti`，推荐使用 `std::expected` 显式处理错误。
-- **热路径封印堆分配**：示例 `src/main.cpp` 内置全局 `operator new` 拦截机制，启动完成调用 `seal_allocator()` 后，任何热路径动态堆分配都会立即 `std::abort()`。
-- **一键构建预设**：通过 `CMakePresets.json` 统一管理 `debug`（ASan/UBSan）、`release`（带整数溢出陷阱）和 `maxperf`（O3 + LTO + `-march=native`）。
-- **AI 协作就绪**：内置 `AGENTS.md`，为 Cursor / Claude Code / Codex 等工具提供明确的构建验证命令与编码铁律。
+| Gate | 内容 | 状态 |
+| :--- | :--- | :--- |
+| 0 | 协议考古：`docs/DL16_PROTOCOL.md`、udev 规则、抓包规程 | 完成（抓包 fixture 待补） |
+| 1 | 离线实现与单测（proto / capture 状态机 / storage / analyze） | 未开始 |
+| 2 | DL16 真机 Buffer 模式 HIL | 未开始 |
+| 3 | Stream 模式与导出 | 未开始 |
+
+当前可执行文件只是骨架，仅支持 `--help` / `--version`。
+
+## 文档
+
+- [`docs/SPEC.md`](docs/SPEC.md)：需求、CLI / JSON 契约、退出码、分阶段验收
+- [`docs/DL16_PROTOCOL.md`](docs/DL16_PROTOCOL.md)：USB 协议真值表（逐条带上游源码行号）
+- [`tests/replay/fixtures/README.md`](tests/replay/fixtures/README.md)：真机抓包规程
+- [`AGENTS.md`](AGENTS.md)：编码铁律与 AI Agent 工作约束
 
 ## 环境要求
 
-- **编译器**：Clang 18+ 或 GCC 13+（支持 C++23）
-- **构建工具**：CMake 3.25+、Ninja
-- **代码检查**：`clang-tidy`、`clang-format`
+- Linux x86_64 / arm64（v1 不支持 Windows）
+- Clang 19+ 或 GCC 13+（需要 C++23 `<expected>`）
+- CMake 3.25+、Ninja、clang-tidy、clang-format
+- libusb-1.0（Gate 1 起需要）
 
-## 目录结构
-
-```text
-.
-├── .clang-format            # 代码格式规范（100 列行宽、强制花括号）
-├── .clang-tidy              # 严格静态分析与复杂度阈值
-├── .github/
-│   └── workflows/
-│       └── ci.yml           # GitHub Actions CI（格式检查 + Debug/Release 构建）
-├── .gitignore
-├── AGENTS.md                # AI 编程助手规范指南
-├── CMakeLists.txt           # 目标隔离的现代 CMake 配置
-├── CMakePresets.json        # Debug / Release / MaxPerf 一键预设
-├── README.md
-└── src/
-    └── main.cpp             # 启动后封印全局 operator new 的示例
-```
-
-## 快速开始
-
-使用 CMake Workflow Presets 一键完成配置与构建：
+## 构建与测试
 
 ```bash
-# 1. 日常开发（Debug + ASan/UBSan + clang-tidy）
-cmake --workflow --preset debug
-
-# 2. 生产验证（Release + O2 + 有符号整数溢出保护 + clang-tidy）
-cmake --workflow --preset release
-
-# 3. 极致性能分发（MaxPerf + O3 + LTO + -march=native）
-cmake --workflow --preset maxperf
+cmake --workflow --preset debug     # 日常：ASan/UBSan + clang-tidy + ctest
+cmake --workflow --preset release   # 生产：O2 + 有符号溢出 trap + clang-tidy + ctest
+cmake --workflow --preset maxperf   # 分发：O3 + LTO + -march=native
+./build/debug/atk-cli --version
 ```
 
-运行示例程序：
+格式化：
 
 ```bash
-./build/debug/app
+git ls-files -- '*.cpp' '*.hpp' | xargs -r clang-format -i            # 格式化
+git ls-files -- '*.cpp' '*.hpp' | xargs -r clang-format --dry-run --Werror   # 检查（CI 同款）
 ```
 
-## 代码格式化
+## 设备访问（Linux）
 
 ```bash
-# 格式化所有源码
-git ls-files -- '*.cpp' '*.hpp' '*.h' '*.cc' '*.hh' | xargs -r clang-format -i
-
-# 仅检查格式（CI 同款）
-git ls-files -- '*.cpp' '*.hpp' '*.h' '*.cc' '*.hh' | xargs -r clang-format --dry-run --Werror
+sudo install -m 0644 packaging/99-atk-dl16.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+lsusb -d 1a86:ffcc    # 重新插拔后确认
 ```
+
+使用 atk-cli 前请关闭官方 ATK-Logic 上位机（同一时刻只能有一个进程占用设备）。
+
+## 上游参考源码
+
+`reference/` 不纳入版本控制，按 SPEC 锁定的 commit 克隆：
+
+```bash
+git clone https://github.com/alientek-openedv/atk-logic reference/atk-logic
+git -C reference/atk-logic checkout 0dff562
+```
+
+## 许可证
+
+GPL-3.0，见 [`LICENSE`](LICENSE)、[`NOTICE`](NOTICE) 与 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。

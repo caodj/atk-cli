@@ -22,12 +22,12 @@ jobs:
       - name: Install clang-format
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-format
+          sudo apt-get install -y clang-format-19
 
       - name: Check formatting on tracked C++ files
         run: |
           git ls-files -- '*.cpp' '*.hpp' '*.h' '*.cc' '*.hh' \
-            | xargs -r clang-format --dry-run --Werror
+            | xargs -r clang-format-19 --dry-run --Werror
 
   build:
     name: Build (${{ matrix.preset }})
@@ -36,9 +36,10 @@ jobs:
       fail-fast: false
       matrix:
         preset: [debug, release]
+    # Clang 19+：clang 18 搭配 libstdc++ 13 时 <expected> 不可用
     env:
-      CC: clang
-      CXX: clang++
+      CC: clang-19
+      CXX: clang++-19
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -46,9 +47,9 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang clang-tidy ninja-build
+          sudo apt-get install -y clang-19 clang-tidy-19 ninja-build libusb-1.0-0-dev
 
-      - name: Configure and build (${{ matrix.preset }})
+      - name: Configure, build and test (${{ matrix.preset }})
         run: cmake --workflow --preset ${{ matrix.preset }}
 
   all-green:

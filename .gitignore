@@ -1,0 +1,10 @@
+# 构建产物
+/build/
+/.cache/
+compile_commands.json
+
+# 上游参考源码：独立 git 仓库，按 README 指定的 commit 自行克隆
+/reference/
+
+# 原始抓包文件（体积大且含整条总线数据），只提交提取后的 .frames
+/tests/replay/fixtures/raw/
