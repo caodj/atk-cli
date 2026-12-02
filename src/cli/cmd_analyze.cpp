@@ -101,6 +101,7 @@ void write_single_channel_stats_json(JsonWriter& writer, const analyze::ChannelS
     }
     write_pulse_range_json(writer, "high_ns", stats.high_ns);
     write_pulse_range_json(writer, "low_ns", stats.low_ns);
+    write_pulse_range_json(writer, "period_ns", stats.period_ns);
     writer.field_uint("glitches", stats.glitches);
     writer.end_object();
 }

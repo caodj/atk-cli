@@ -167,6 +167,8 @@ struct ChannelAccumulator {
     bool has_low{false};
     std::uint64_t low_min_samples{std::numeric_limits<std::uint64_t>::max()};
     std::uint64_t low_max_samples{0ULL};
+    std::uint64_t period_min_samples{std::numeric_limits<std::uint64_t>::max()};
+    std::uint64_t period_max_samples{0ULL};
     std::uint64_t glitches{0ULL};
     std::vector<CycleCount> cycles;
     std::uint64_t total_cycles{0ULL};
@@ -210,6 +212,8 @@ struct ChannelAccumulator {
             const std::uint64_t period_samples = sample_idx - prev_same_dir_edge_idx;
             const std::uint64_t high_samples =
                 first_edge_rising ? pending_first_half_samples : pulse_samples;
+            period_min_samples = std::min(period_min_samples, period_samples);
+            period_max_samples = std::max(period_max_samples, period_samples);
             record_cycle(cycles, period_samples, high_samples);
             ++total_cycles;
             prev_same_dir_edge_idx = sample_idx;
@@ -242,6 +246,11 @@ struct ChannelAccumulator {
         if (total_cycles == 0ULL) {
             return out;
         }
+
+        out.period_ns = PulseRangeNs{
+            .min = period_min_samples * period_ns,
+            .max = period_max_samples * period_ns,
+        };
 
         std::ranges::sort(cycles, [](const CycleCount& lhs, const CycleCount& rhs) noexcept {
             return lhs.period_samples < rhs.period_samples;

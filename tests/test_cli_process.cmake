@@ -266,6 +266,14 @@ string(JSON sum_ch0_edges GET "${sum_out}" summary 0 edges)
 string(JSON sum_ch0_idle GET "${sum_out}" summary 0 idle_level)
 string(JSON sum_ch0_glitches GET "${sum_out}" summary 0 glitches)
 string(JSON sum_ch15_edges GET "${sum_out}" summary 15 edges)
+foreach(ch_key IN ITEMS 0 3 8 15)
+    string(JSON sum_p_type TYPE "${sum_out}" summary "${ch_key}" period_ns)
+    assert_eq("${sum_p_type}" "OBJECT" "capture --summary ch${ch_key} period_ns is OBJECT")
+    string(JSON sum_p_min_type TYPE "${sum_out}" summary "${ch_key}" period_ns min)
+    string(JSON sum_p_max_type TYPE "${sum_out}" summary "${ch_key}" period_ns max)
+    assert_eq("${sum_p_min_type}" "NUMBER" "capture --summary ch${ch_key} period_ns.min is NUMBER")
+    assert_eq("${sum_p_max_type}" "NUMBER" "capture --summary ch${ch_key} period_ns.max is NUMBER")
+endforeach()
 
 # 对 replay 产出的 f1.bin 运行 stats --json 与 inspect --json（端到端进程级校验）
 execute_process(COMMAND "${BIN}" stats --in "${f1_bin}" --json
@@ -284,6 +292,19 @@ assert_eq("${st_ch0_edges}" "${sum_ch0_edges}" "stats ch0 edges matches capture 
 assert_eq("${st_ch0_idle}" "${sum_ch0_idle}" "stats ch0 idle_level matches capture --summary")
 assert_eq("${st_ch0_glitches}" "${sum_ch0_glitches}" "stats ch0 glitches matches capture --summary")
 assert_eq("${st_ch15_edges}" "${sum_ch15_edges}" "stats ch15 edges matches capture --summary")
+foreach(ch_key IN ITEMS 0 3 8 15)
+    string(JSON st_p_type TYPE "${st_out}" channels "${ch_key}" period_ns)
+    assert_eq("${st_p_type}" "OBJECT" "stats ch${ch_key} period_ns is OBJECT")
+    string(JSON sum_p_min GET "${sum_out}" summary "${ch_key}" period_ns min)
+    string(JSON sum_p_max GET "${sum_out}" summary "${ch_key}" period_ns max)
+    string(JSON st_p_min GET "${st_out}" channels "${ch_key}" period_ns min)
+    string(JSON st_p_max GET "${st_out}" channels "${ch_key}" period_ns max)
+    assert_eq("${st_p_min}" "${sum_p_min}" "stats ch${ch_key} period_ns.min matches capture --summary")
+    assert_eq("${st_p_max}" "${sum_p_max}" "stats ch${ch_key} period_ns.max matches capture --summary")
+    if(st_p_min LESS 1 OR st_p_max LESS st_p_min)
+        message(FATAL_ERROR "stats ch${ch_key} invalid period_ns range: min=${st_p_min}, max=${st_p_max}")
+    endif()
+endforeach()
 
 # stats 请求未启用通道 -> 2 INVALID_ARGS
 execute_process(COMMAND "${BIN}" stats --in "${f1_bin}" --channels 0,1 --json

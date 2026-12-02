@@ -52,6 +52,7 @@ struct ChannelStats {
     std::optional<double> duty_pct_median;
     std::optional<PulseRangeNs> high_ns;
     std::optional<PulseRangeNs> low_ns;
+    std::optional<PulseRangeNs> period_ns;
     std::uint64_t glitches{0ULL};
 };
 

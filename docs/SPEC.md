@@ -3,7 +3,7 @@
 | 元数据项 | 内容 |
 | :--- | :--- |
 | **文档编号** | `SPEC-ATK-DL16-CLI-001` |
-| **版本** | `v1.7.0` |
+| **版本** | `v1.7.1` |
 | **目标产物** | `atk-cli`（独立无头 C++23 命令行工具） |
 | **目标硬件** | 正点原子 ATK-DL16（普通版，16 通道，USB 2.0，约 1 Gbit 采样缓存，2 路 PWM 输出）；DL16 Plus（`level==1`）v1 允许接入并按普通版参数上限采集，不单独验收高速/大深度档位 |
 | **上游参考源** | `reference/atk-logic`（`alientek-openedv/atk-logic`，commit `0dff562` "update 2024.5.13"，GPL-3.0） |
@@ -29,6 +29,7 @@
 | v1.6.0 | Gate 2 第二轮（硬件触发解阻塞）：`0x12` 触发编码冻结（`DL16_PROTOCOL.md` §12.1）——载荷恰为 10 字节（字节 0–7 半字节编码不变；条件半字节 `8/9/A/B/C/F`，`B`=双沿复测有效；字节 8：`--trigger none` 时 1、否则 0；字节 9 恒 0），多条件 AND 语义冻结；CLI 保留“最多 1 个边沿条件”拦截（E28，`k_trigger_max_edge_conditions`）；编码器拒绝全 0 使能载荷；4.5 改写为冻结格式；capture 成功 JSON 与 `.meta.json` 新增 `trigger_source:"hardware"`（`--trigger none` 不输出，`.meta.json` 读取端兼容存在/缺失）；§12.1 记录更正（E07 实际下发 `e0` 而非 `B`；E28 结论改为 CLI 拦截）；replay 合成 fixture 的 `0x12` OUT 帧按新编码重新生成（仅 0x12 帧，上行数据不变） |
 | v1.6.1 | Gate 2 HIL 回归通过：新增真机脚本 `tests/hil/run_gate2.sh`（HIL-01..09 逐用例断言实际命令、退出码、JSON 关键字段与进程耗时；HIL-03 含 PWM1→CH1 再确认与 AND 反证；HIL-07 以 LD_PRELOAD libusb 调用计数证明不打开设备、不发帧，代替需 root 的 usbmon；不进 ctest，输出目录可指定且不写仓库内）。§8 新增第二轮执行结果表（9/9 通过），§9 勾选 HIL 回归；`DL16_PROTOCOL.md` §12.2 记录 HIL-03 的 AND HIL 证据 |
 | v1.7.0 | Gate 3 完成（Stream + 导出，真机证据 `DL16_PROTOCOL.md` §12.3–§12.6，全部 2026-12-03，本行取代本分支此前草稿行 v1.7.0/v1.8.0/v1.9.0——三者互相矛盾且部分结论后被证伪，如"主机可达条件下从不回 order=6"已被 §12.4 修正、"u16 直接索引"热路径已改为字节语义 raw 指针实现）。**冻结**：V12（Stream `pre=0`，§12.3）；硬件溢出真机判定（§8 第 2 项：完全停读 IN 端点 ≥5 s 后设备上报 `order=6 payload[2]==1`，atk-cli 退出 5 `STREAM_OVERFLOW` 且设备紧接恢复，隐藏入口 `--stream-host-stall-ms` + 独立探针矩阵，§12.4；产率超订阅 + 主机正常读取不触发溢出）；导出链真机逐边沿比对（Buffer 硬件触发 + Stream 各导出 vcd/sr，sigrok-cli 读回边沿与 inspect 同窗口逐条 1:1 全等，G3-5/§12.5）；默认阈值 1.6 V（G3-6/§12.5）；V10（±5 V 边界与 0.1 V 步进被固件接受；正阈值基准不随码值跟踪的器件行为记录，§12.6）；`provisional.hpp` 清空、4 个暂定常量连同证据移入 `constants.hpp`。CLI 新增两个隐藏研究入口（均默认关、不在任何 --help、有"不带入口时行为逐字节一致"测试）：`--allow-stream-bandwidth-oversubscribe`、`--stream-host-stall-ms`。§9 审计签核全表完成：协议溯源新增可复现审计 `tests/audit_proto_constants.sh`（注册 ctest `audit_proto_constants`：R1 provisional 为空、R2 全部 constexpr 常量逐条溯源、R3 被引 §/REQ 存在、R4 无禁用码字面量），并补齐缺失的逐行出处注记（src/proto 仅注释变更：frame.cpp CRC 码表、codec.cpp 阈值/PWM 派生量、constants.hpp 条件半字节 7 行）；设备安全字面量 grep；输出契约逐子命令断言核对（export 两个形态均覆盖）；SealGuard/畸形输入证据引用；USB 错误路径回放测试补齐 cancel_all/有界排空断言与"紧接采集成功"（`test_usb_error_cleanup_and_recovery`）；`readelf`/`ldd` 依赖记录；THIRD_PARTY_NOTICES 补登 sigrok-cli 0.7.2（GPL-3.0-or-later，仅测试期工具）。`run_gate2.sh` 夹具自检升级（`pwm_set` enable 后探针核对频率，应对 §12.5/§12.6 器件 PWM period 寄存器异常）。§8 Gate 3 唯一挂起项：真实 UART/I2C/SPI 信号解码（需外部激励源，见该节）。实现与文档偏差清单见附录 A 第 6 项 |
+| v1.7.1 | `stats` 与 `capture --summary` 各通道新增 `period_ns: {"min": int, "max": int}` 字段（§5.2 第 5 项、§5.3 JSON 示例）：统计口径与 `freq_hz_median` 一致，仅计相邻两个同向边沿（方向与该通道首个边沿相同）之间的完整周期，数值为周期采样数乘以采样周期纳秒数（与 `high_ns`/`low_ns` 一致）；无完整周期（同向边沿数 `< 2`）时输出 `null`。已有字段保持不变，`schema_version` 维持 `"1.0"` |
 
 ---
 
@@ -249,7 +250,7 @@ Gate 2 真机冻结（2026-12-02，依据 `DL16_PROTOCOL.md` §7.3 与 §12.1 �
      - Buffer 模式不开 RLE：`samples × 启用通道数 ≤ 1e9` 且 `samples ≤ 62.5M`（v1.5）；Buffer 模式开 RLE：`samples × 启用通道数 ≤ 1e10`（DL16 Plus 在 v1 同样按此普通版上限校验）；
      - 落盘预算 `samples × 2 ≤ --max-bytes`，且采集内存预算（`REQ-ARCH-06`）`≤ --max-bytes`（超限时返回 `EXCEEDS_MAX_BYTES`）；
      - 档位与模式、通道数匹配（见 4.6）。
-5. **`stats --in <bin-path> [--channels <list>] [--glitch-max-samples <n>=1] [--no-verify] [--json]`**：`--channels` 默认取 `.meta.json` 的 `enabled_channels`（请求未启用通道返回退出码 `2`）。逐通道输出 `edges`、`idle_level`（首个采样的电平）、`freq_hz_median`、`duty_pct_median`、`high_ns: {"min": …, "max": …}`、`low_ns: {"min": …, "max": …}`，以及 `glitches`（脉宽 `≤ n` 个采样的完整脉冲个数）。仅统计两个相邻跳变沿之间的完整脉冲（忽略首尾截断的半脉冲）；同向边沿数 `< 2`（无完整周期）时 `freq_hz_median` 与 `duty_pct_median` 输出 `null`；无完整高/低脉冲时 `high_ns`/`low_ns` 输出 `null`。
+5. **`stats --in <bin-path> [--channels <list>] [--glitch-max-samples <n>=1] [--no-verify] [--json]`**：`--channels` 默认取 `.meta.json` 的 `enabled_channels`（请求未启用通道返回退出码 `2`）。逐通道输出 `edges`、`idle_level`（首个采样的电平）、`freq_hz_median`、`duty_pct_median`、`high_ns: {"min": …, "max": …}`、`low_ns: {"min": …, "max": …}`、`period_ns: {"min": …, "max": …}`，以及 `glitches`（脉宽 `≤ n` 个采样的完整脉冲个数）。仅统计两个相邻跳变沿之间的完整脉冲（忽略首尾截断的半脉冲）；`period_ns` 与 `freq_hz_median` 同口径，仅计相邻两个同向边沿（方向与该通道首个边沿相同）之间的完整周期，数值等于周期采样数乘以采样周期纳秒数（与 `high_ns`/`low_ns` 单位和换算规则一致）；同向边沿数 `< 2`（无完整周期）时 `freq_hz_median`、`duty_pct_median` 与 `period_ns` 输出 `null`；无完整高/低脉冲时 `high_ns`/`low_ns` 输出 `null`。
 6. **`inspect --in <bin-path> [--channels <list>] --from <t> --to <t> [--limit 200] [--no-verify] [--json]`**：`--channels` 默认取 `enabled_channels`；要求 `--from <= --to`，`1 <= --limit <= 10000`（越界返回退出码 `2`）。时间以 `trigger_sample_index` 为 `0`（可为负，窗口超出采集首尾边界的部分自动裁剪到有效采样范围 `[0, captured_samples - 1]`）。返回 `edges: [{"t_ns": int, "ch": int, "dir": "rising"|"falling"}]`（按 `(t_ns, ch)` 升序排列后截取前 `--limit` 条）、`levels_at_from`（裁剪后窗口起始采样处各通道电平）、`levels_at_t0`（`trigger_sample_index` 处各通道电平）、`total_edges_in_window`、`truncated`。
 7. **`export --in <bin-path> --format vcd|sr --out <path> [--channels <list>] [--from <t>] [--to <t>] [--max-bytes <n>=256MiB] [--no-verify] [--json]`**：导出文件供 `sigrok-cli -i <path> -P uart:rx=D0 …` 解码。通道统一命名为 `D0`..`D15`（保留原始通道号：非连续子集如 0,3,9 导出为 `D0`/`D3`/`D9`，不重排）。`.sr` 采用自研最小 ZIP `STORE`（method=0，无压缩，标准 IEEE CRC-32 初值 `0xFFFFFFFF`）归档，内含 `version`（`"2"`）、`metadata`（设置 `samplerate`、`total probes=16` 或所选最大通道、`unitsize` 见下方 ③、`probe1=D0`…）与分片文件 `logic-1-1`…（每片 ≤ 4 MiB 且为 unitsize 整数倍）。预计或实际输出文件超过 `--max-bytes` 时中止、删除 `.tmp` 并返回退出码 `2`（`EXCEEDS_MAX_BYTES`）。README 要给出 UART、I2C、SPI 三个示例命令。
 
@@ -269,7 +270,8 @@ Gate 2 真机冻结（2026-12-02，依据 `DL16_PROTOCOL.md` §7.3 与 §12.1 �
              "overflow": false, "elapsed_ms": 142,
              "output_bin": "/tmp/cap.bin", "output_meta": "/tmp/cap.bin.meta.json"},
   "summary": {"0": {"edges": 2000, "idle_level": 0, "freq_hz_median": 100000.0, "duty_pct_median": 30.0,
-                    "high_ns": {"min": 2950, "max": 3050}, "low_ns": {"min": 6950, "max": 7050}, "glitches": 0}}
+                    "high_ns": {"min": 2950, "max": 3050}, "low_ns": {"min": 6950, "max": 7050},
+                    "period_ns": {"min": 9950, "max": 10050}, "glitches": 0}}
 }
 ```
 失败示例沿用 v1.0（`TRIGGER_TIMEOUT`，退出码 4）。`result.trigger_source` 仅在 `--trigger` 非 none 时出现（值恒为 `"hardware"`，见 4.5）；`--trigger none` 时无该字段。

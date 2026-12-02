@@ -25,6 +25,7 @@ atk_add_unit_test(test_storage_writer atk_storage atk_proto atk_cli_lib)
 atk_add_unit_test(test_storage_reader atk_storage atk_cli_app atk_analyze atk_proto atk_cli_lib)
 atk_add_unit_test(test_storage_export atk_storage atk_cli_app atk_analyze atk_proto atk_cli_lib)
 atk_add_unit_test(test_analyze atk_analyze atk_storage atk_cli_app atk_proto atk_cli_lib)
+atk_add_unit_test(test_analyze_period atk_analyze atk_storage atk_cli_app atk_proto atk_cli_lib)
 atk_add_unit_test(test_analyze_inspect_size atk_analyze atk_storage atk_cli_app atk_proto
     atk_cli_lib)
 atk_add_unit_test(test_hal_replay atk_hal atk_proto)
