@@ -28,6 +28,8 @@
 | v1.5.0 | Gate 2 真机实测（`DL16_PROTOCOL.md` §12）：已唤醒的 FPGA 不回应 `0x10`，而 `0x87 0` → `0x87 1` 不影响 PWM、进程退出后 PWM 继续输出（V6、V7）。据此握手改为与上游一致的 `0x87 0` → `0x87 1` 唤醒；清理流程仍不发 `0x87 0`；取消 `capture --pwm0/--pwm1` 备选方案。udev 规则改名为 `70-atk-dl16.rules`。另据实测：不开 RLE 时每通道深度上限 62.5M（`--rle auto` 超出即开 RLE）；`[READOUT]` 超时改为 `3 × samples / 20e6`；记录 HIL 首轮结果（触发不生效，HIL-02..05 未通过） |
 | v1.6.0 | Gate 2 第二轮（硬件触发解阻塞）：`0x12` 触发编码冻结（`DL16_PROTOCOL.md` §12.1）——载荷恰为 10 字节（字节 0–7 半字节编码不变；条件半字节 `8/9/A/B/C/F`，`B`=双沿复测有效；字节 8：`--trigger none` 时 1、否则 0；字节 9 恒 0），多条件 AND 语义冻结；CLI 保留“最多 1 个边沿条件”拦截（E28，`k_trigger_max_edge_conditions`）；编码器拒绝全 0 使能载荷；4.5 改写为冻结格式；capture 成功 JSON 与 `.meta.json` 新增 `trigger_source:"hardware"`（`--trigger none` 不输出，`.meta.json` 读取端兼容存在/缺失）；§12.1 记录更正（E07 实际下发 `e0` 而非 `B`；E28 结论改为 CLI 拦截）；replay 合成 fixture 的 `0x12` OUT 帧按新编码重新生成（仅 0x12 帧，上行数据不变） |
 | v1.6.1 | Gate 2 HIL 回归通过：新增真机脚本 `tests/hil/run_gate2.sh`（HIL-01..09 逐用例断言实际命令、退出码、JSON 关键字段与进程耗时；HIL-03 含 PWM1→CH1 再确认与 AND 反证；HIL-07 以 LD_PRELOAD libusb 调用计数证明不打开设备、不发帧，代替需 root 的 usbmon；不进 ctest，输出目录可指定且不写仓库内）。§8 新增第二轮执行结果表（9/9 通过），§9 勾选 HIL 回归；`DL16_PROTOCOL.md` §12.2 记录 HIL-03 的 AND HIL 证据 |
+| v1.7.0 | Gate 3 第一轮真机实测（`DL16_PROTOCOL.md` §12.3）：**V12 冻结**（Stream `pre=0`，字节 8–12 恒 `00×5`，流采集完整且逐采样无损）；§8 Gate 3 第 1 项勾选（100 MHz×3ch×100M、20 MHz×16ch×20M 各 3 次，exit 0、无 ASan 报告、全记录同向沿间隔恰等于周期，脚本 `tests/hil/run_gate3.sh`、判定工具 `tests/hil/hil_stream_edge_check`）。关键发现：设备 stream 模式端到端流控（FIFO 满时冻结逻辑域、拉长时间、数据无损），主机可达条件下从不回 `order=6 payload[2]==1`，第 2 项的 exit 5 `STREAM_OVERFLOW` 仅离线 fixture 覆盖、真机待后续固件。新增隐藏入口 `--allow-stream-bandwidth-oversubscribe`（默认关、不在 --help，跳过 §4.6 Stream 带宽/档位上限，普通版档位 0..11；Buffer 模式或档位 12/13 仍拦截），无该入口时全部校验行为不变（有测试）。Stream 传输池按 REQ-HAL-03 落地 32×16 KiB（`begin_acquisition(count)`）；ASan 构建热路径修复（`convert_to_pc/device` u16 直接索引，~7→~29 MB/s）；`export` 超限 hint 改为 export 语境；sigrok-cli 缺失时 CMake 传空串使测试 SKIP 而非 FAIL |
+| v1.8.0 | Gate 3 第二轮真机实测（`DL16_PROTOCOL.md` §12.4）：**§8 Gate 3 第 2 项真机判据满足**——隐藏入口 `--stream-host-stall-ms <ms>`（默认 0 = 关、不在 --help，仅限 `--mode stream`，停读时重置 2 s 空窗计时）完全停读 IN 端点 10 s 后设备上报 `order=6 payload[2]==1`，atk-cli 退出 5 `STREAM_OVERFLOW`，3/3 次无残留、紧接正常采集退出 0（`tests/hil/run_gate3.sh` G3-4）；独立探针 `tests/hil/stream_overflow_probe.cpp`（不进 ctest）矩阵：16ch@100MHz×500M 无停读 → 交付 ≈123.9 MB（≈128 MiB 板上缓存）后超容上报，停读 5/15/60 s → 恢复后立即超容且缓冲数据不交付（各 2 次，逐字节一致），3ch@100MHz×500M + 60 s 停读 → 无损完成（对照）；停读 3 s 无损（第一轮）。§12.3 的“端到端流控/FPGA 冻结逻辑域”表述降级为假设（37.5–40 MB < 128 MiB 缓存，纯缓冲解释同样相容）；`convert_to_pc/device` 交织改为字节语义 raw 指针实现（消除 u16 `reinterpret_cast` 严格别名 UB，REQ-PROTO-06 仍通过，ASan 下 ≈385 MB/s）；上一轮格式化抖动全部回退（`git diff` 仅含功能变更） |
 
 ---
 
@@ -148,7 +150,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 | 1 | 阈值：`bit7` 符号位，`bit6..0 = round_away_from_zero(|V|×10)` | `session_controller.cpp:L247-L251` |
 | 2 | 采样率档位码 = 表 4.6 中的序号 + 1 | `session_controller.cpp:L253` |
 | 3–7 | 每通道采样深度 `depth`，40 位小端 | `session_controller.cpp:L258-L260`；`util.cpp:L183-L190` |
-| 8–12 | 触发前深度 `pre`（40 位小端）：Buffer 模式为 `floor(depth / 100) × pct`；Stream 模式固定 `pre = 0`（字节 8–12 恒为 `0`）`[HIL-VERIFY]`（见 `DL16_PROTOCOL.md` 第 11 节 V12） | `session_controller.cpp:L262-L264` |
+| 8–12 | 触发前深度 `pre`（40 位小端）：Buffer 模式为 `floor(depth / 100) × pct`；Stream 模式固定 `pre = 0`（字节 8–12 恒为 `0`）**已冻结**（Gate 3 真机实测，见 `DL16_PROTOCOL.md` §12.3：debug 回显的下发载荷字节 8–12 恒 `00×5`，流采集完整无损） | `session_controller.cpp:L262-L264` |
 
 时序：`0x87 1`（唤醒）→ 排空 IN 端点 → `0x11` → **等待 30 ms**（等 FPGA 电压稳定）→ `0x12`（`pv/data/session.cpp:L116-L128`）。
 
@@ -169,7 +171,7 @@ Gate 2 真机冻结（2026-12-02，依据 `DL16_PROTOCOL.md` §7.3 与 §12.1 �
 
 来源：`qml/session/content/SetContent.qml:L1224-L1262`。约束如下：
 - v1 Buffer 模式最高到序号 11（250 MHz）；序号 12、13 为 Plus 专有档位，v1 一律拦截并返回退出码 `2`。
-- Stream 模式最高到序号 9（100 MHz），并且要求 `rate × 启用通道数 ≤ 320 000 000`。
+- Stream 模式最高到序号 9（100 MHz），并且要求 `rate × 启用通道数 ≤ 320 000 000`。例外：§5.2 的隐藏入口 `--allow-stream-bandwidth-oversubscribe` 放开本条（档位上限放开到普通版档位 11），用途与风险见 §7.2；Gate 3 真机实测（`DL16_PROTOCOL.md` §12.3/§12.4）：超订阅注入本身不触发溢出（设备无损交付），溢出判定见 §7.2。
 - 1 MHz 以下没有档位。`--rate` 不在可用档位中时返回退出码 `2`（`UNSUPPORTED_RATE`），并在 `hint` 中列出当前模式与通道数下的可用档位。
 
 ### 4.7 PWM `0x17`
@@ -241,6 +243,8 @@ Gate 2 真机冻结（2026-12-02，依据 `DL16_PROTOCOL.md` §7.3 与 §12.1 �
    - `--rle auto|on|off`：默认 `auto`。**Stream 模式不支持 RLE**（`--mode stream` 下 `auto` 解析为 `off`，显式传 `--rle on` 返回退出码 `2`）；Buffer 模式下 `auto` 在 `samples × 启用通道数 > 1e9`（上游 `SetContent.qml:L1270-L1289`）或 `samples > 62.5M`（v1.5，Gate 2 实测每通道上限，见 `DL16_PROTOCOL.md` §12）时自动打开。
    - `--timeout-ms <ms>`：正整数，默认 `5000`（Buffer 模式下约束等待触发阶段 `[ARMED]` 的超时；Stream 模式下作为最小读超时基线）。
    - `--max-bytes <n>`：默认 `256MiB`，同时分别约束采集期 RAM 预算与落盘文件大小（见 `REQ-ARCH-06`）。
+   - `--allow-stream-bandwidth-oversubscribe`（**隐藏入口**，默认关，不出现在任何 --help 文本）：仅限 `--mode stream`；跳过 §4.6 的 `rate × channels ≤ 320e6` 校验并把档位上限放开到普通版档位 11（250 MHz）；Buffer 模式或档位 12/13 下传入一律退出 2。用途与风险见 §7.2（Gate 3 C2 硬件溢出注入研究；超订阅下设备以流控拉长采集时间，未经官方固件验收，不得用于常规采集）。不带该入口时全部预校验行为与原契约逐字节一致。
+   - `--stream-host-stall-ms <ms>`（**隐藏入口**，默认 0 = 关闭，不出现在任何 --help 文本）：仅限 `--mode stream`（Buffer 模式传入退出 2）。收到首批 order=1 数据后停读 IN 端点指定毫秒并重置 2 s 空窗计时（该守卫无法区分停读注入与设备停发；其余全部守卫与校验不变）。用途与风险见 §7.2（Gate 3 C2 真机复现设备侧 order=6 超容上报；实测 MCU 1.9 / FPGA 2.22 对完全停读 ≥5 s 在恢复后立即上报 `order=6 payload[2]==1` 并丢弃缓冲数据，见 `DL16_PROTOCOL.md` §12.4）。
    - 预校验（任一不满足即返回退出码 `2`，且不打开 USB）：
      - `samples ≥ 100`；
      - Buffer 模式不开 RLE：`samples × 启用通道数 ≤ 1e9` 且 `samples ≤ 62.5M`（v1.5）；Buffer 模式开 RLE：`samples × 启用通道数 ≤ 1e10`（DL16 Plus 在 v1 同样按此普通版上限校验）；
@@ -316,7 +320,7 @@ Gate 2 真机冻结（2026-12-02，依据 `DL16_PROTOCOL.md` §7.3 与 §12.1 �
    │ 预分配通道位缓冲、传输池（≥32 × 16 KiB）与 1 MiB 转置分块缓冲
 [OPEN] 同 7.1
    ▼ ══════════ 进入 SealGuard（seal_allocator()，零堆分配热路径） ══════════
-[CONFIGURE] 0x11（bit7=0, bit6=0, pre=0 [HIL-VERIFY]）→ sleep 30ms → 0x12（byte8=1 立即采集）──应答 ≠ 3──► ABORT → EXIT 5
+[CONFIGURE] 0x11（bit7=0, bit6=0, pre=0，已冻结：DL16_PROTOCOL.md §12.3）→ sleep 30ms → 0x12（byte8=1 立即采集）──应答 ≠ 3──► ABORT → EXIT 5
 [STREAMING] 连续接收 order=1 追加写入各启用通道位缓冲
    ├─ 收到 order=6 且 payload[2]==1 ──────────► ABORT → EXIT 5 (STREAM_OVERFLOW)
    ├─ 各启用通道均收满 samples 或收到正常 order=6 ─► 结束采集
@@ -325,6 +329,12 @@ Gate 2 真机冻结（2026-12-02，依据 `DL16_PROTOCOL.md` §7.3 与 §12.1 �
    ▲ ══════════ 离开 SealGuard（unseal_allocator()） ═══════════════════════
 [FINALIZE] STOP_CLEANUP → 流式分块转置 + SHA-256 + 原子落盘（triggered=false, trigger_sample_index=0）→ [summary] → EXIT 0
 ```
+
+Gate 3 真机实测补充（`DL16_PROTOCOL.md` §12.3/§12.4，MCU 1.9 / FPGA 2.22）：超订阅产率 + 主机正常读取下设备无损交付（不回溢出帧）；**完全停读 IN 端点 ≥5 s**（隐藏入口 `--stream-host-stall-ms`，或独立探针 `hil_stream_overflow_probe`）则设备在恢复后立即上报 `order=6 payload[2]==1`（硬件容量超限，上游“采集的数据超出硬件容量上限”），atk-cli 映射为退出 5 `STREAM_OVERFLOW`；停读 3 s 无损。C1 小数据量（37.5–40 MB < 128 MiB 板上缓存）的 1.39 s 设备侧完成时间可由“先采集进缓存再排空”的纯缓冲解释，“FPGA 冻结逻辑域”仅为假设（§12.3）。上图 `STREAM_OVERFLOW` 路径已有真机复现（G3-4，3/3 次 exit 5 且无残留、设备完全恢复），离线 fixture（`test_capture_replay` 场景 5）继续覆盖回归。
+
+隐藏入口 `--allow-stream-bandwidth-oversubscribe`（默认关、不出现在任何 --help）：跳过 §4.6 Stream 模式的 `rate × channels ≤ 320e6` 带宽校验并把档位上限放开到普通版硬件档位 11（250 MHz）；仅允许与 `--mode stream` 组合（Buffer 模式或 Plus 专有档位 12/13 仍拦截，退出 2）。用途：Gate 3 C2 硬件溢出注入与上限研究；风险：超订阅下设备以流控方式拉长采集时间（墙钟不可按 rate 换算），高于 GUI 认可上限的行为未经官方固件验收，不得用于常规采集。不带该入口时全部校验行为与原契约逐字节一致（有测试断言）。
+
+隐藏入口 `--stream-host-stall-ms <ms>`（默认 0 = 关闭、不出现在任何 --help）：仅限 `--mode stream`；收到首批 order=1 数据后停读 IN 端点指定毫秒并重置 2 s 空窗计时。用途：Gate 3 C2 真机复现设备侧超容上报（`DL16_PROTOCOL.md` §12.4）；风险：停读期间设备可能丢弃缓冲数据并终止本次采集（实测 ≥5 s 时 100% 触发 order=6 超容），且停读行为未经官方固件验收，不得用于常规采集。不带该入口时全部校验与守卫行为与原契约逐字节一致（有测试断言）。
 
 ### 7.3 条款
 
@@ -398,10 +408,21 @@ Gate 2 真机冻结（2026-12-02，依据 `DL16_PROTOCOL.md` §7.3 与 §12.1 �
 | HIL-09 | 通过 | 退出 0（进程 6503 ms，设备侧 5425 ms）；`rle_enabled=true`、`trigger_sample_index=0`；CH0 1000 Hz / 50%（误差 0） |
 
 ### Gate 3：Stream 模式与导出
-- [ ] Stream 模式 3 通道 @ 100 MHz 连续采集 1 s（`100M` 点）不丢包；16 通道 @ 20 MHz 连续采集 1 s 同样不丢包；ASan 零报错。
-- [ ] 人为制造超带宽或超容，返回退出码 5 `STREAM_OVERFLOW`。
-- [ ] `export --format vcd|sr` 的输出能被 `sigrok-cli` 解码真实抓取的 UART、I2C、SPI 样本，结果正确（I2C、SPI 需要外部激励源，或者由目标板提供）。
-- [ ] `inspect` 的 JSON 体积受 `--limit` 严格约束（有测试断言字节数上限）。
+- [x] Stream 模式 3 通道 @ 100 MHz 连续采集 1 s（`100M` 点）不丢包；16 通道 @ 20 MHz 连续采集 1 s 同样不丢包；ASan 零报错。（2026-12-03 第一轮真机：每配置连续 3 次，脚本 `tests/hil/run_gate3.sh`，debug 构建；全记录同向沿间隔恰等于周期、偏差 0，见下表与 `DL16_PROTOCOL.md` §12.3）
+- [x] 人为制造超带宽或超容，返回退出码 5 `STREAM_OVERFLOW`。（2026-12-04 第二轮真机：超订阅产率（1.6/4 GHz）+ 正常读取不触发溢出（设备无损交付，`DL16_PROTOCOL.md` §12.3）；经隐藏入口 `--stream-host-stall-ms 10000` 完全停读 IN 端点 10 s 后设备在恢复时上报 `order=6 payload[2]==1`，atk-cli 退出 5 `STREAM_OVERFLOW`，3/3 次无 `.bin`/`.meta.json`/`.tmp` 残留，每次紧接的正常采集退出 0（不插拔、不 reset），见 §12.4 与 `tests/hil/run_gate3.sh` G3-4；独立探针矩阵（无停读 / 5/15/60 s 停读 / 3ch 对照）见 `DL16_PROTOCOL.md` §12.4）
+- [ ] `export --format vcd|sr` 的输出能被 `sigrok-cli` 解码真实抓取的 UART、I2C、SPI 样本，结果正确（I2C、SPI 需要外部激励源，或者由目标板提供）。（离线等价路径已完成：合成 UART/I2C/SPI 波形经 vcd/sr 导出后由 sigrok-cli 读回/解码，`tests/sigrok/test_sigrok_roundtrip`；真机激励待外部信号源）
+- [x] `inspect` 的 JSON 体积受 `--limit` 严格约束（有测试断言字节数上限）。（`tests/unit/test_analyze_inspect_size`）
+
+**Gate 3 第一轮真机执行结果**（2026-12-03，脚本 `tests/hil/run_gate3.sh`，DL16 普通版 MCU 1.9 / FPGA 2.22，端口 `1-2`，夹具 PWM0 1 MHz/50% → CH0、PWM1 500 kHz/30% → CH1；耗时为脚本实测进程墙钟，debug 构建）：
+
+| 用例 | 结果 | 说明 |
+| :--- | :---: | :--- |
+| G3-1（C1a） | 通过 | 3/3 轮退出 0（18810/18800/18695 ms）：`captured_samples=100000000`、`overflow=false`、`triggered=false`、`trigger_sample_index=0`、无 ASan/UBSan 报告；CH0/CH1 全记录同向沿间隔恰为 100/200 采样（偏差 0） |
+| G3-2（C1b） | 通过 | 3/3 轮退出 0（7666/7657/7704 ms）：`captured_samples=20000000`、判据同上；CH0/CH1 间隔恰为 20/40 采样（偏差 0） |
+| G3-3（C2 注入） | 通过（观测符合实测结论） | 3 轮超订阅注入（100 MHz×16ch，1.6 GHz 产率）均退出 0、`overflow=false`、无损（设备节流/缓冲交付）；紧接正常 Stream 采集 3/3 退出 0；3 s 主机停顿轮退出 0、数据无损；30 s 停顿轮退出 5 `USB_IO`（2 s 空窗守卫，主机侧）。本轮超订阅路径不触发设备侧溢出（详见 `DL16_PROTOCOL.md` §12.3/§12.4） |
+| G3-4（C2 判定，2026-12-04 第二轮） | 通过 | 3 轮隐藏停读注入（`--stream-host-stall-ms 10000`，100 MHz×16ch×500M）均退出 5 `STREAM_OVERFLOW`（设备 order=6 payload[2]==1 驱动）、无 `.bin`/`.meta.json`/`.tmp` 残留；每轮紧接正常采集（20 MHz×16ch×2M）退出 0、无损，设备完全恢复（不插拔、不 reset）。探针独立矩阵见 §12.4 |
+
+Gate 3 剩余未完成项：上表第 3 项的真机形态（UART/I2C/SPI 真实信号解码需外部激励源）。
 
 ---
 
@@ -429,7 +450,7 @@ Gate 2 真机冻结（2026-12-02，依据 `DL16_PROTOCOL.md` §7.3 与 §12.1 �
 ---
 
 ## 附录 A：待决问题与已决记录
-1. `[HIL-VERIFY]` 汇总：见 `docs/DL16_PROTOCOL.md` 第 11 节（V1–V12），实测结论见第 12 节。V3、V4、V6、V7、V9、V11 已在 Gate 2 实测确认（2026-12-02，V3/V4 见 §12.1：多条件 AND、等待期 order=5 恒等于 `pre`）；V1、V2 部分确认。阈值默认值暂定 `1.6 V`（对应上游 3.3V CMOS 预设），在 Gate 2 确认。
+1. `[HIL-VERIFY]` 汇总：见 `docs/DL16_PROTOCOL.md` 第 11 节（V1–V12），实测结论见第 12 节。V3、V4、V6、V7、V9、V11 已在 Gate 2 实测确认（2026-12-02，V3/V4 见 §12.1：多条件 AND、等待期 order=5 恒等于 `pre`）；V12 已在 Gate 3 实测冻结（2026-12-03，§12.3：Stream `pre=0`）；V1、V2 部分确认。阈值默认值暂定 `1.6 V`（对应上游 3.3V CMOS 预设），在 Gate 2 确认。
 2. 已决（v1.2）：summary 默认不输出；设备选择用 USB 端口路径；Stream 超限时报错退出。
 4. 已决（v1.5）：握手发 `0x87 0` → `0x87 1`（与上游一致），清理流程不发 `0x87 0`；不需要 `capture --pwm0/--pwm1`。
 3. 已决（v1.4）：流式分块转置落盘（取消全量 `u16` 内存缓冲），`SealGuard` 仅包裹采集热路径；DL16 Plus（`level==1`）允许按普通版上限采集；`--channels` 默认 `0-15`、`--trigger` 默认 `none`，无触发时 `trigger_sample_index` 固定为 `0`。

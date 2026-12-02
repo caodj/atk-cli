@@ -1069,6 +1069,110 @@ void test_budget_prevalidation() {
     }
 }
 
+// --- Gate 3 C2：Stream 带宽超额隐藏选项的预校验行为 -------------------
+
+// 纯预校验：不触碰 Transport，直接断言 validate_capture_request 的接受/拒绝。
+void assert_stream_validated(const atk::capture::CaptureRequest& req,
+                             std::uint8_t expected_rate_code) {
+    const auto validated = atk::capture::validate_capture_request(req);
+    check_ctx(validated.has_value(), "oversubscribed stream request must validate");
+    if (!validated.has_value()) {
+        return;
+    }
+    check_ctx(validated->config_payload.at(2U) == expected_rate_code, "0x11 rate code mismatch");
+    // V12（DL16_PROTOCOL.md §12.3）：Stream 模式字节 8..12 恒为 0。
+    for (std::size_t idx = 8U; idx < 13U; ++idx) {
+        check_ctx(validated->config_payload.at(idx) == 0U, "stream pre bytes 8..12 must be 0");
+    }
+}
+
+void test_stream_oversubscribe_bypass() {
+    iter_context = IterContext{.scenario = "oversubscribe", .seed = 0ULL, .iteration = 0U};
+
+    // 基准：不带隐藏选项时 100M×16（1.6 GHz > 320 MHz）在打开 Transport 前拒绝。
+    {
+        atk::capture::CaptureRequest req{};
+        req.mode = atk::proto::CaptureMode::stream;
+        req.sample_rate_hz = 100'000'000ULL;
+        req.samples = 100'000'000ULL;
+        req.enabled_channel_mask = 0xFFFFU;
+        req.timeout_ms = 15000U;
+        assert_prevalidation_rejected(req, atk::cli::ErrorCode::unsupported_rate);
+    }
+    // 带隐藏选项：同一请求通过预校验，rate code 10（100 MHz），pre 字节恒 0。
+    {
+        atk::capture::CaptureRequest req{};
+        req.mode = atk::proto::CaptureMode::stream;
+        req.sample_rate_hz = 100'000'000ULL;
+        req.samples = 100'000'000ULL;
+        req.enabled_channel_mask = 0xFFFFU;
+        req.stream_bandwidth_oversubscribe = true;
+        req.timeout_ms = 15000U;
+        assert_stream_validated(req, 10U);
+    }
+    // 档位上限放开到普通版硬件档位 11（250 MHz，code 12）；Plus 专有 12/13 仍拦截。
+    {
+        atk::capture::CaptureRequest req{};
+        req.mode = atk::proto::CaptureMode::stream;
+        req.sample_rate_hz = 250'000'000ULL;
+        req.samples = 100'000ULL;
+        req.enabled_channel_mask = 0xFFFFU;
+        req.stream_bandwidth_oversubscribe = true;
+        req.timeout_ms = 5000U;
+        assert_stream_validated(req, 12U);
+    }
+    {
+        atk::capture::CaptureRequest req{};
+        req.mode = atk::proto::CaptureMode::stream;
+        req.sample_rate_hz = 500'000'000ULL;
+        req.samples = 100'000ULL;
+        req.enabled_channel_mask = 0xFFFFU;
+        req.stream_bandwidth_oversubscribe = true;
+        req.timeout_ms = 5000U;
+        assert_prevalidation_rejected(req, atk::cli::ErrorCode::unsupported_rate);
+    }
+    // Buffer 模式带隐藏选项 → 无意义，退出 2。
+    {
+        atk::capture::CaptureRequest req{};
+        req.mode = atk::proto::CaptureMode::buffer;
+        req.sample_rate_hz = 20'000'000ULL;
+        req.samples = 1'000'000ULL;
+        req.enabled_channel_mask = 0xFFFFU;
+        req.stream_bandwidth_oversubscribe = true;
+        req.timeout_ms = 5000U;
+        assert_prevalidation_rejected(req, atk::cli::ErrorCode::invalid_args);
+    }
+}
+
+// 主机停读注入（Gate 3 C2 第二隐藏入口）的预校验行为：Buffer 模式拒绝，Stream 模式透传。
+void test_stream_host_stall_prevalidation() {
+    iter_context = IterContext{.scenario = "host-stall", .seed = 0ULL, .iteration = 0U};
+    {
+        atk::capture::CaptureRequest req{};
+        req.mode = atk::proto::CaptureMode::buffer;
+        req.sample_rate_hz = 20'000'000ULL;
+        req.samples = 1'000'000ULL;
+        req.enabled_channel_mask = 0xFFFFU;
+        req.stream_host_stall_ms = 10'000U;
+        req.timeout_ms = 5000U;
+        assert_prevalidation_rejected(req, atk::cli::ErrorCode::invalid_args);
+    }
+    {
+        atk::capture::CaptureRequest req{};
+        req.mode = atk::proto::CaptureMode::stream;
+        req.sample_rate_hz = 100'000'000ULL;
+        req.samples = 100'000ULL;
+        req.enabled_channel_mask = 0x0007U;
+        req.stream_bandwidth_oversubscribe = true;
+        req.stream_host_stall_ms = 10'000U;
+        req.timeout_ms = 5000U;
+        const auto validated = atk::capture::validate_capture_request(req);
+        check_ctx(validated.has_value(), "stall stream request must validate");
+        check_ctx(validated.has_value() && validated->stream_host_stall_ms == 10'000U,
+                  "stall ms must pass through to validated config");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1084,6 +1188,8 @@ int main() {
     test_multi_condition_and(work_dir);
     test_timeout_exit_four(work_dir);
     test_budget_prevalidation();
+    test_stream_oversubscribe_bypass();
+    test_stream_host_stall_prevalidation();
 
     std::filesystem::remove_all(work_dir);
     static_cast<void>(std::puts("test_capture_trigger: ok"));

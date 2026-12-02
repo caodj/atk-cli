@@ -28,7 +28,6 @@
 namespace atk::hal {
 namespace {
 
-constexpr std::size_t k_pool_transfer_count = 16U;         // REQ-HAL-03（Buffer ≥ 16）
 constexpr unsigned int k_async_transfer_timeout_ms = 500U; // REQ-HAL-04（500–1200 ms）
 constexpr std::chrono::milliseconds k_cancel_wait{1000};   // REQ-HAL-01（1 s 内回调完成）
 constexpr long k_event_poll_us = 100'000L;                 // 事件线程退出响应 ≤ 100 ms
@@ -154,7 +153,7 @@ struct UsbTransport::Impl {
     [[nodiscard]] std::expected<libusb_device*, HalError> find_device(libusb_device** list,
                                                                       ssize_t count) noexcept;
     void read_serial() noexcept;
-    [[nodiscard]] std::expected<void, HalError> start_pool() noexcept;
+    [[nodiscard]] std::expected<void, HalError> start_pool(std::size_t transfer_count) noexcept;
     [[nodiscard]] int submit(PoolSlot& slot) noexcept;
     void run_events() const noexcept;
     [[nodiscard]] std::expected<std::size_t, HalError> pool_read(std::span<std::uint8_t> buffer,
@@ -292,12 +291,16 @@ void UsbTransport::Impl::run_events() const noexcept {
     }
 }
 
-std::expected<void, HalError> UsbTransport::Impl::start_pool() noexcept {
+std::expected<void, HalError> UsbTransport::Impl::start_pool(std::size_t transfer_count) noexcept {
     if (!slots.empty()) {
         set_detail("acquisition transfer pool can only be started once per open", 0);
         return std::unexpected(HalError::io_error);
     }
-    slots.resize(k_pool_transfer_count);
+    if (transfer_count == 0U) {
+        set_detail("acquisition transfer pool size must be positive", 0);
+        return std::unexpected(HalError::io_error);
+    }
+    slots.resize(transfer_count);
     for (PoolSlot& slot : slots) {
         slot.owner = this;
         slot.buffer.resize(proto::k_async_transfer_size);
@@ -509,14 +512,14 @@ std::expected<void, HalError> UsbTransport::drain(std::uint32_t read_timeout_ms,
     return {};
 }
 
-std::expected<void, HalError> UsbTransport::begin_acquisition() noexcept {
+std::expected<void, HalError> UsbTransport::begin_acquisition(std::size_t transfer_count) noexcept {
     if (impl_->handle == nullptr) {
         return std::unexpected(HalError::not_open);
     }
     if (impl_->pool_active) {
         return {};
     }
-    return impl_->start_pool();
+    return impl_->start_pool(transfer_count);
 }
 
 std::expected<void, HalError> UsbTransport::clear_halt() noexcept {

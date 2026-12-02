@@ -71,11 +71,19 @@ void write_u40_le(std::span<std::uint8_t> dst, std::size_t offset, std::uint64_t
 }
 
 [[nodiscard]] bool is_rate_allowed(std::size_t rate_index, CaptureMode mode,
-                                   std::uint8_t enabled_channel_count) noexcept {
+                                   std::uint8_t enabled_channel_count,
+                                   bool allow_oversubscribed_bandwidth) noexcept {
     if (enabled_channel_count == 0U || enabled_channel_count > k_channel_count) {
         return false;
     }
     if (mode == CaptureMode::buffer) {
+        return rate_index <= k_buffer_v1_max_rate_index;
+    }
+    if (allow_oversubscribed_bandwidth) {
+        // Gate 3 C2：硬件 Stream 溢出注入路径（SPEC §5.2/§7.2 隐藏选项）——放开
+        // Stream 模式的 GUI 档位上限与 320e6 带宽上限，允许以普通版硬件档位
+        // 0..11 的任意 rate×channels 组合逼出设备侧 order=6 溢出上报。
+        // Plus 专有档位 12/13 仍然拦截（SPEC §4.6）。
         return rate_index <= k_buffer_v1_max_rate_index;
     }
     if (rate_index > k_stream_max_rate_index) {
@@ -187,13 +195,13 @@ std::expected<EncodedThreshold, ProtoError> encode_threshold(std::int64_t thresh
 }
 
 std::expected<SampleRateInfo, ProtoError>
-lookup_sample_rate(std::uint64_t rate_hz, CaptureMode mode,
-                   std::uint8_t enabled_channel_count) noexcept {
+lookup_sample_rate(std::uint64_t rate_hz, CaptureMode mode, std::uint8_t enabled_channel_count,
+                   bool allow_oversubscribed_bandwidth) noexcept {
     for (std::size_t idx = 0U; idx < k_sample_rate_count; ++idx) {
         if (k_sample_rates_hz.at(idx) != rate_hz) {
             continue;
         }
-        if (!is_rate_allowed(idx, mode, enabled_channel_count)) {
+        if (!is_rate_allowed(idx, mode, enabled_channel_count, allow_oversubscribed_bandwidth)) {
             return std::unexpected(ProtoError::unsupported_rate);
         }
         const auto rate_idx = static_cast<std::uint8_t>(idx);
@@ -211,7 +219,7 @@ AvailableRates available_sample_rates(CaptureMode mode,
                                       std::uint8_t enabled_channel_count) noexcept {
     AvailableRates result{};
     for (std::size_t idx = 0U; idx < k_sample_rate_count; ++idx) {
-        if (is_rate_allowed(idx, mode, enabled_channel_count)) {
+        if (is_rate_allowed(idx, mode, enabled_channel_count, false)) {
             result.rates_hz.at(result.count) = k_sample_rates_hz.at(idx);
             ++result.count;
         }
@@ -236,7 +244,8 @@ encode_config_payload(const CaptureConfigParams& params) noexcept {
         return std::unexpected(threshold.error());
     }
     const auto rate =
-        lookup_sample_rate(params.sample_rate_hz, params.mode, params.enabled_channel_count);
+        lookup_sample_rate(params.sample_rate_hz, params.mode, params.enabled_channel_count,
+                           params.allow_oversubscribed_bandwidth);
     if (!rate.has_value()) {
         return std::unexpected(rate.error());
     }

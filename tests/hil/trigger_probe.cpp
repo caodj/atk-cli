@@ -526,7 +526,7 @@ open_and_handshake(UsbTransport& transport, const LinkIo& link) noexcept {
     if (!identity.has_value()) {
         return identity;
     }
-    const auto pool_res = transport.begin_acquisition();
+    const auto pool_res = transport.begin_acquisition(hal::k_pool_transfer_count_buffer);
     if (!pool_res.has_value()) {
         return std::unexpected(capture::detail::map_hal_error(pool_res.error(), transport,
                                                              "failed to start USB transfer pool"));

@@ -52,8 +52,13 @@ atk_add_replay_test(test_capture_trigger atk_capture atk_hal atk_storage atk_pro
 find_program(SIGROK_CLI_EXE sigrok-cli)
 if(SIGROK_CLI_EXE)
     message(STATUS "sigrok-cli found: ${SIGROK_CLI_EXE} (test_sigrok_roundtrip will run)")
+    set(ATK_SIGROK_CLI_DEF "${SIGROK_CLI_EXE}")
 else()
+    # find_program 未命中时变量值为 "SIGROK_CLI_EXE-NOTFOUND"：必须传空串，
+    # 否则测试会尝试执行该字面量而 FAIL 而不是 SKIP（测试进程见空串即以 125 退出，
+    # ctest 记为 Skipped，绝不记为 PASS）。
     message(STATUS "sigrok-cli NOT found (test_sigrok_roundtrip will be skipped)")
+    set(ATK_SIGROK_CLI_DEF "")
 endif()
 
 add_executable(test_sigrok_roundtrip sigrok/test_sigrok_roundtrip.cpp)
@@ -61,7 +66,7 @@ atk_configure_target(test_sigrok_roundtrip)
 target_include_directories(test_sigrok_roundtrip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unit)
 target_compile_definitions(test_sigrok_roundtrip PRIVATE
     ATK_SIGROK_ATK_CLI="$<TARGET_FILE:atk-cli>"
-    ATK_SIGROK_CLI="${SIGROK_CLI_EXE}")
+    ATK_SIGROK_CLI="${ATK_SIGROK_CLI_DEF}")
 target_link_libraries(test_sigrok_roundtrip PRIVATE atk_storage atk_proto)
 add_test(NAME test_sigrok_roundtrip COMMAND test_sigrok_roundtrip)
 set_tests_properties(test_sigrok_roundtrip PROPERTIES SKIP_RETURN_CODE 125)
@@ -103,3 +108,16 @@ add_test(NAME test_cli_process
 add_executable(hil_trigger_probe hil/trigger_probe.cpp)
 atk_configure_target(hil_trigger_probe)
 target_link_libraries(hil_trigger_probe PRIVATE atk_capture atk_hal_usb)
+
+# Gate 3 Stream 无丢包判定工具（真机 HIL 用独立可执行，不注册 CTest）：流式读取
+# .bin，报告每通道同向沿（rising→rising / falling→falling）间隔的最小/最大值，
+# 并与配置周期比较（±1 采样容差）。仅手动运行。
+add_executable(hil_stream_edge_check hil/stream_edge_check.cpp)
+atk_configure_target(hil_stream_edge_check)
+
+# Gate 3 C2 硬件 Stream 溢出判定探针（真机 HIL 用独立可执行，不注册 CTest）：
+# 绕开 atk-cli 主机侧守卫直接观测设备是否上报 order=6 payload[2]==1；可选在
+# 收到首批数据后停读 IN 端点一段可配置时长。仅手动运行。
+add_executable(hil_stream_overflow_probe hil/stream_overflow_probe.cpp)
+atk_configure_target(hil_stream_overflow_probe)
+target_link_libraries(hil_stream_overflow_probe PRIVATE atk_capture atk_hal_usb)

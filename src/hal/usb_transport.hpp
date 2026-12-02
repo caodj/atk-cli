@@ -6,7 +6,8 @@
 // - 设备以 USB 端口路径选择（SPEC §5.2 第 0 条），不用 bus:addr 与序列号；
 // - 握手阶段 read() 为同步批量读，长度取调用方缓冲长度：DL16 的应答是满包
 //   （MCU 512 字节、FPGA 2048 字节），缓冲大于应答时要等到超时才返回；
-// - begin_acquisition() 预分配异步 IN 传输池（≥16 × 16 KiB）并启动独立事件线程，
+// - begin_acquisition(transfer_count) 预分配异步 IN 传输池（REQ-HAL-03：Buffer ≥ 16、
+//   Stream ≥ 32 个 16 KiB）并启动独立事件线程，
 //   此后 read() 按提交顺序取回已完成的传输并立即重新提交（REQ-HAL-03）；
 // - cancel_all() 取消全部在途传输并在 1 s 内等待回调完成，此后 read() 退化为
 //   同步批量读，供 ABORT_AND_FLUSH 有界排空（REQ-HAL-01）；
@@ -60,7 +61,8 @@ class UsbTransport final : public Transport {
     [[nodiscard]] std::expected<void, HalError> drain(std::uint32_t read_timeout_ms,
                                                       std::size_t max_reads) noexcept override;
 
-    [[nodiscard]] std::expected<void, HalError> begin_acquisition() noexcept override;
+    [[nodiscard]] std::expected<void, HalError>
+    begin_acquisition(std::size_t transfer_count) noexcept override;
     [[nodiscard]] std::expected<void, HalError> clear_halt() noexcept override;
     [[nodiscard]] std::expected<void, HalError> usb_reset() noexcept override;
 

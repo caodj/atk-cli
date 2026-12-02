@@ -278,6 +278,9 @@ struct StreamLoopState {
     std::uint64_t start_us{0ULL};
     std::uint64_t last_data_us{0ULL};
     std::uint64_t total_timeout_us{0ULL};
+    // 隐藏选项（Gate 3 C2）：首批 order=1 数据后停读 IN 端点一次并重置空窗计时。
+    std::uint32_t host_stall_ms{0U};
+    bool stall_done{false};
 };
 
 bool handle_stream_frame(const RuntimeContext& ctx, StreamLoopState& state,
@@ -341,6 +344,48 @@ check_stream_timeouts(const StreamLoopState& state, std::uint64_t now_us) noexce
     return {};
 }
 
+// 隐藏选项（Gate 3 C2，DL16_PROTOCOL.md §12.3）：首批 order=1 数据后停读 IN 端点一次。
+// 停读期间不调用 read()，传输池 URB 用尽后设备被 NAK 反压；实测 MCU 1.9 / FPGA 2.22
+// 对 ≥5 s 的完全停读在恢复后立即上报 order=6 payload[2]==1（超容量）。恢复时重置
+// 空窗计时，使 2 s 空窗守卫不误报（该守卫无法区分停读注入与设备停发）。
+[[nodiscard]] std::expected<void, CaptureError>
+host_stall_once(const RuntimeContext& ctx, StreamLoopState& state) noexcept {
+    state.stall_done = true;
+    std::uint64_t waited_us = 0ULL;
+    const std::uint64_t target_us = static_cast<std::uint64_t>(state.host_stall_ms) * 1000ULL;
+    while (waited_us < target_us) {
+        if (core::interrupt_requested()) {
+            return std::unexpected(
+                make_error(cli::ErrorCode::interrupted, "capture interrupted by signal"));
+        }
+        const std::uint32_t slice_ms =
+            static_cast<std::uint32_t>(std::min<std::uint64_t>(100ULL, target_us - waited_us));
+        ctx.clock->sleep_ms(slice_ms);
+        waited_us += static_cast<std::uint64_t>(slice_ms) * 1000ULL;
+    }
+    state.last_data_us = ctx.clock->now_us();
+    return {};
+}
+
+// 隐藏选项（Gate 3 C2）：首批 order=1 数据已到达且尚未执行过停读注入时为真。
+[[nodiscard]] bool should_host_stall(const RuntimeContext& ctx,
+                                     const StreamLoopState& state) noexcept {
+    return (state.host_stall_ms != 0U) && !state.stall_done &&
+           (ctx.sink->written_bytes(ctx.config->enabled_channels.at(0U)) != 0U);
+}
+
+// 每步读取后的收尾：错误传播 + 隐藏停读注入。返回 unexpected 时终止采集。
+[[nodiscard]] std::expected<void, CaptureError>
+finish_stream_step(const RuntimeContext& ctx, StreamLoopState& state) noexcept {
+    if (state.has_error) {
+        return std::unexpected(state.error);
+    }
+    if (should_host_stall(ctx, state)) {
+        return host_stall_once(ctx, state);
+    }
+    return {};
+}
+
 [[nodiscard]] std::expected<AcquisitionOutcome, CaptureError>
 run_stream_loop(const RuntimeContext& ctx) noexcept {
     StreamLoopState state{};
@@ -348,6 +393,7 @@ run_stream_loop(const RuntimeContext& ctx) noexcept {
     state.last_data_us = state.start_us;
     state.total_timeout_us = compute_stream_total_timeout_us(
         ctx.config->samples, ctx.config->sample_rate_hz, ctx.config->timeout_ms);
+    state.host_stall_ms = ctx.config->stream_host_stall_ms;
 
     const auto on_frame = [&](proto::UpstreamFrame frame) noexcept -> bool {
         return handle_stream_frame(ctx, state, frame);
@@ -367,8 +413,9 @@ run_stream_loop(const RuntimeContext& ctx) noexcept {
         if (!step_res.has_value()) {
             return std::unexpected(step_res.error());
         }
-        if (state.has_error) {
-            return std::unexpected(state.error);
+        const auto finish = finish_stream_step(ctx, state);
+        if (!finish.has_value()) {
+            return std::unexpected(finish.error());
         }
     }
 
@@ -417,7 +464,11 @@ run_sealed_hot_path(const RuntimeContext& ctx, bool& needs_stop_cleanup) noexcep
 handshake_and_prepare(const RuntimeContext& ctx) noexcept {
     auto device_id = perform_handshake(ctx);
     if (device_id.has_value()) {
-        const auto acq_start = ctx.transport->begin_acquisition();
+        // REQ-HAL-03：Buffer ≥ 16、Stream ≥ 32 个 16 KiB 异步传输。
+        const std::size_t pool_transfers = (ctx.config->mode == proto::CaptureMode::stream)
+                                               ? hal::k_pool_transfer_count_stream
+                                               : hal::k_pool_transfer_count_buffer;
+        const auto acq_start = ctx.transport->begin_acquisition(pool_transfers);
         if (!acq_start.has_value()) {
             device_id = std::unexpected(map_hal_error(acq_start.error(), *ctx.transport,
                                                       "failed to start USB transfer pool"));
@@ -502,6 +553,22 @@ void perform_stop_cleanup(const RuntimeContext& ctx) noexcept {
            (samples > proto::k_buffer_max_samples_no_rle);
 }
 
+// 隐藏注入选项（Gate 3 C2，SPEC §5.2/§7.2）仅限 Stream 模式；Buffer 模式下传入一律退出 2。
+[[nodiscard]] std::expected<void, CaptureError>
+validate_stream_only_options(const CaptureRequest& request) noexcept {
+    if (request.stream_bandwidth_oversubscribe) {
+        return std::unexpected(
+            make_error(cli::ErrorCode::invalid_args,
+                       "bandwidth oversubscribe is only available with --mode stream"));
+    }
+    if (request.stream_host_stall_ms != 0U) {
+        return std::unexpected(
+            make_error(cli::ErrorCode::invalid_args,
+                       "host stall injection is only available with --mode stream"));
+    }
+    return {};
+}
+
 [[nodiscard]] std::expected<void, CaptureError>
 validate_mode_and_depth(const CaptureRequest& request, std::uint8_t enabled_count,
                         bool& resolved_rle) noexcept {
@@ -520,6 +587,10 @@ validate_mode_and_depth(const CaptureRequest& request, std::uint8_t enabled_coun
         }
         resolved_rle = false;
         return {};
+    }
+    const auto stream_only = validate_stream_only_options(request);
+    if (!stream_only.has_value()) {
+        return std::unexpected(stream_only.error());
     }
 
     if (request.pre_trigger_pct < k_min_pre_trigger_pct ||
@@ -550,7 +621,8 @@ validate_mode_and_depth(const CaptureRequest& request, std::uint8_t enabled_coun
 [[nodiscard]] std::expected<void, CaptureError>
 encode_and_check_budgets(const CaptureRequest& request, ValidatedCaptureConfig& out) noexcept {
     const auto rate_info =
-        proto::lookup_sample_rate(request.sample_rate_hz, request.mode, out.enabled_channel_count);
+        proto::lookup_sample_rate(request.sample_rate_hz, request.mode, out.enabled_channel_count,
+                                  request.stream_bandwidth_oversubscribe);
     if (!rate_info.has_value()) {
         CaptureError err = make_error(cli::ErrorCode::unsupported_rate,
                                       "sample rate not supported for mode/channels");
@@ -567,6 +639,7 @@ encode_and_check_budgets(const CaptureRequest& request, ValidatedCaptureConfig& 
         .depth = request.samples,
         .pre_trigger_pct = request.pre_trigger_pct,
         .enabled_channel_count = out.enabled_channel_count,
+        .allow_oversubscribed_bandwidth = request.stream_bandwidth_oversubscribe,
     });
     if (!cfg.has_value()) {
         return std::unexpected(make_error(cli::ErrorCode::invalid_args,
@@ -576,6 +649,7 @@ encode_and_check_budgets(const CaptureRequest& request, ValidatedCaptureConfig& 
     out.actual_threshold_uv = cfg->actual_threshold_uv;
     out.actual_threshold_v = cfg->actual_threshold_v;
     out.pre_trigger_depth = cfg->pre_trigger_depth;
+    out.stream_host_stall_ms = request.stream_host_stall_ms;
 
     const auto trig_span =
         std::span<const proto::TriggerTerm>{request.trigger_terms}.first(request.trigger_term_count);

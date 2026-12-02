@@ -12,13 +12,6 @@
 #include <span>
 
 namespace atk::proto {
-namespace {
-
-[[nodiscard]] std::uint8_t byte_at(std::span<const std::uint8_t> buf, std::size_t idx) noexcept {
-    return buf.subspan(idx, 1U).front();
-}
-
-} // namespace
 
 FrameParser::FrameParser(std::span<std::uint8_t> work_buffer,
                          std::size_t residual_capacity) noexcept
@@ -32,24 +25,27 @@ void FrameParser::reset() noexcept {
     residual_len_ = 0U;
 }
 
+// 热路径：Stream 采集时每 16 KiB 传输都会进入本函数扫描帧头；
+// 用 data() 直接索引而不是逐字节 subspan，避免 ASan 构建下的额外开销。
+// NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
 std::optional<ParsedFrameMatch> FrameParser::try_parse_at(std::span<const std::uint8_t> data,
                                                           std::size_t offset) noexcept {
     const std::size_t remaining = data.size() - offset;
     if (remaining <= k_upstream_frame_overhead) {
         return std::nullopt;
     }
-    if (byte_at(data, offset) != k_frame_header) {
+    const auto* base = data.data();
+    if (base[offset] != k_frame_header) {
         return std::nullopt;
     }
 
-    const std::uint8_t order = byte_at(data, offset + 1U);
+    const std::uint8_t order = base[offset + 1U];
     if (order < k_order_min || order > k_order_max) {
         return std::nullopt;
     }
 
-    const std::size_t payload_len =
-        static_cast<std::size_t>(byte_at(data, offset + 2U)) |
-        (static_cast<std::size_t>(byte_at(data, offset + 3U)) << 8U);
+    const std::size_t payload_len = static_cast<std::size_t>(base[offset + 2U]) |
+                                    (static_cast<std::size_t>(base[offset + 3U]) << 8U);
     if (payload_len == 0U) {
         return std::nullopt;
     }
@@ -60,8 +56,7 @@ std::optional<ParsedFrameMatch> FrameParser::try_parse_at(std::span<const std::u
     }
 
     const std::size_t trailer_pos = offset + k_upstream_header_len + payload_len;
-    if (byte_at(data, trailer_pos) != k_upstream_trailer_zero ||
-        byte_at(data, trailer_pos + 1U) != k_frame_trailer) {
+    if (base[trailer_pos] != k_upstream_trailer_zero || base[trailer_pos + 1U] != k_frame_trailer) {
         return std::nullopt;
     }
 
@@ -73,6 +68,7 @@ std::optional<ParsedFrameMatch> FrameParser::try_parse_at(std::span<const std::u
         .frame_len = frame_len,
     };
 }
+// NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
 
 std::size_t FrameParser::append_slice(std::span<const std::uint8_t> slice) noexcept {
     std::ranges::copy(slice, work_buffer_.subspan(residual_len_).begin());

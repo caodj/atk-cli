@@ -277,6 +277,20 @@ parse_timing_capture_option(std::string_view name, std::string_view value,
         parsed.request.pre_trigger_pct = static_cast<std::uint8_t>(*pct);
         return {};
     }
+    if (name == "--stream-host-stall-ms") {
+        // 隐藏选项（Gate 3 C2，SPEC §5.2/§7.2）：不出现在 --help 中；仅与 --mode
+        // stream 组合，其余组合退出 2（capture.cpp validate_mode_and_depth）。
+        const auto ms = parse_strict_uint(value, "--stream-host-stall-ms");
+        if (!ms.has_value()) {
+            return std::unexpected(ms.error());
+        }
+        if (*ms == 0ULL || *ms > std::numeric_limits<std::uint32_t>::max()) {
+            return std::unexpected(make_error(ErrorCode::invalid_args,
+                                              "--stream-host-stall-ms must be a positive 32-bit int"));
+        }
+        parsed.request.stream_host_stall_ms = static_cast<std::uint32_t>(*ms);
+        return {};
+    }
     const auto timeout = parse_strict_uint(value, "--timeout-ms");
     if (!timeout.has_value()) {
         return std::unexpected(timeout.error());
@@ -346,7 +360,7 @@ dispatch_capture_option(std::string_view name, std::string_view value,
         name == "--max-bytes") {
         return parse_numeric_capture_option(name, value, parsed);
     }
-    if (name == "--pre-trigger" || name == "--timeout-ms") {
+    if (name == "--pre-trigger" || name == "--timeout-ms" || name == "--stream-host-stall-ms") {
         return parse_timing_capture_option(name, value, parsed);
     }
     if (name == "--channels" || name == "--trigger") {
@@ -368,6 +382,15 @@ dispatch_capture_option(std::string_view name, std::string_view value,
 [[nodiscard]] std::expected<bool, capture::CaptureError>
 try_apply_capture_flag(std::string_view name, std::optional<std::string_view> inline_val,
                        ParsedCaptureArgs& parsed) noexcept {
+    // 隐藏选项（Gate 3 C2，SPEC §5.2/§7.2）：跳过 Stream 带宽校验以触发设备侧溢出上报。
+    // 仅限 --mode stream；不出现在 --help 中，默认关闭，常规路径校验行为不变。
+    if (name == "--allow-stream-bandwidth-oversubscribe") {
+        if (const auto flag_ok = reject_flag_value(inline_val, name); !flag_ok.has_value()) {
+            return std::unexpected(flag_ok.error());
+        }
+        parsed.request.stream_bandwidth_oversubscribe = true;
+        return true;
+    }
     if (name != "--json" && name != "--summary") {
         return false;
     }
@@ -428,6 +451,24 @@ parse_all_capture_args(std::span<const std::string_view> args, ParsedCaptureArgs
     return hint;
 }
 
+// 调试输出用：把待下发的指令载荷以空格分隔的十六进制字节回显到 stderr 日志。
+[[nodiscard]] std::string hex_frame_line(std::string_view label,
+                                         std::span<const std::uint8_t> payload) noexcept {
+    static constexpr std::array<char, 17U> k_hex_digits = {
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f', '\0',
+    };
+    std::string line{label};
+    line.append(":");
+    for (const std::uint8_t byte : payload) {
+        const auto hi = static_cast<std::size_t>(byte >> 4U);
+        const auto lo = static_cast<std::size_t>(byte & 0x0FU);
+        line.push_back(' ');
+        line.push_back(k_hex_digits.at(hi));
+        line.push_back(k_hex_digits.at(lo));
+    }
+    return line;
+}
+
 [[nodiscard]] std::expected<void, capture::CaptureError>
 finalize_required_capture_fields(ParsedCaptureArgs& parsed) noexcept {
     if (!parsed.has_out || parsed.request.output_bin_path.empty()) {
@@ -449,7 +490,8 @@ finalize_required_capture_fields(ParsedCaptureArgs& parsed) noexcept {
 
     if (parsed.has_duration) {
         const auto rate_info = proto::lookup_sample_rate(
-            parsed.request.sample_rate_hz, parsed.request.mode, parsed.channels.count);
+            parsed.request.sample_rate_hz, parsed.request.mode, parsed.channels.count,
+            parsed.request.stream_bandwidth_oversubscribe);
         if (!rate_info.has_value()) {
             const std::string hint =
                 format_available_rates_hint(parsed.request.mode, parsed.channels.count);
@@ -574,6 +616,12 @@ compute_capture_summary(const capture::ValidatedCaptureConfig& validated) noexce
     dbg_msg.append(" samples=");
     append_uint(dbg_msg, validated.samples);
     log_line(parsed.output, LogLevel::debug, dbg_msg);
+    // V12 证据：--log-level debug 下回显将下发的 0x11 / 0x12 载荷字节
+    // （run_capture 使用同一 validated 配置下发，载荷逐字节一致）。
+    log_line(parsed.output, LogLevel::debug,
+             hex_frame_line("0x11 payload", validated.config_payload));
+    log_line(parsed.output, LogLevel::debug,
+             hex_frame_line("0x12 payload", validated.trigger_payload));
 
     if (ctx.install_signal_handlers) {
         static_cast<void>(core::install_interrupt_handlers());

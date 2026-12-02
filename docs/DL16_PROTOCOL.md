@@ -367,7 +367,7 @@ payload 中的偏移均从 payload 首字节开始计数。
 | V9 | PWM 时钟是否为 200 MHz | 在 HIL-02 中测得频率误差 ≤ 1% 即视为通过 | Gate 2 |
 | V10 | 0.1 V 阈值步进与 ±5 V 的边界是否被固件接受 | 抓包看 `0x11` 字节 1；GUI 设 −5.0、5.0 | S3 |
 | V11 | `order=2` `payload[9..len-1]` 型号字符串的精确字节与 `\0` 填充 | 抓包提取 `order=2` 原始字节 | S1 |
-| V12 | Stream 模式下 `0x11` 帧字节 8–12（触发前深度 `pre`）是否为 `0` | Stream 模式抓包，核对下发的 `0x11` 帧字节 8–12 是否恒为 `0`（冻结前 `[CLI]` 暂定 `pre = 0`） | S8 |
+| V12 | Stream 模式下 `0x11` 帧字节 8–12（触发前深度 `pre`）是否为 `0` | **已冻结 2026-12-03**（Gate 3 真机实测，见 §12.3）：`atk-cli` Stream 模式下发的 `0x11` 字节 8–12 恒为 `00×5`，且流采集完整、逐采样无损，`pre = 0` 有效。抓包核对由 `--log-level debug` 回显的下发载荷完成 | S8（由真机 Stream 采集 + debug 载荷回显替代） |
 
 ## 12. Gate 2 真机实测记录（2026-12-02，DL16 普通版，MCU 1.9，FPGA 2.22，USB 2.0，端口 `1-2`）
 
@@ -488,3 +488,75 @@ build/debug/atk-cli capture --out /tmp/p1.bin --rate 20M --samples 1M \
 | AND 反证（可满足替代） | 同命令改 `--trigger 0:falling,1:low` | 0 | t=0 CH0 `falling`（`t_ns=0`）、`levels_at_t0` CH1==0 |
 
 **结论**：E26/E27 冻结的多条件 AND 语义在 `atk-cli` 生成的 `0x12` 编码下成立——不可满足分支等待至超时（退出 4），可满足分支 t=0 同时命中 CH0 边沿与 CH1 电平，且各通道数据同时回传。PWM1→CH1 连通在本轮再次确认。同轮 HIL-01..HIL-09 全部通过（SPEC §8 第二轮执行结果表），HIL-04 的 5 轮触发超时（退出 4，2231–2273 ms）与 HIL-05 的 5 轮紧接采集（退出 0、`trigger_sample_index==pre`、首帧无残留）同为 REQ-HAL-01/REQ-HAL-02 的真机回归证据。
+
+### 12.3 Gate 3 第一轮：Stream 真机实测与 V12 冻结（2026-12-03，MCU 1.9 / FPGA 2.22，端口 `1-2`）
+
+**工具与环境**：atk-cli debug 构建（ASan/UBSan）；脚本 `tests/hil/run_gate3.sh`；全记录无损判定工具 `tests/hil/hil_stream_edge_check`（流式读取 `.bin`，统计每通道全部同向沿 rising→rising / falling→falling 间隔的最小/最大值，与配置周期比较 ±1 采样）。夹具 `PWM0→CH0` 1 MHz/50%、`PWM1→CH1` 500 kHz/30%（200 MHz PWM 时钟整分频：200 / 400 counts；20 MHz 采样下周期 20 / 40 采样，100 MHz 下 100 / 200 采样，均为精确整数）。
+
+**V12 冻结证据**（`capture --log-level debug` 回显的待下发 `0x11` 载荷，与 `run_capture` 实际下发的 validated 配置逐字节一致）：
+
+```text
+100 MHz×3ch stream：0x11 payload: 00 10 0a 00 e1 f5 05 00 00 00 00 00 00
+                    byte0=00(stream) byte1=10(1.6V) byte2=0a(code10=100M)
+                    bytes3..7=e1 f5 05 00 00 (depth=100000000) bytes8..12=00×5
+20 MHz×16ch stream：0x11 payload: 00 10 06 00 2d 31 01 00 00 00 00 00 00
+                    byte2=06(code6=20M) bytes3..7=2d 31 01 00 00 (20000000)
+```
+
+`0x12` 载荷恒为 `ff ff ff ff ff ff ff ff 01 00`（16 通道 `F` 直通、立即采集）。流采集完整（`captured_samples` == 请求值、`triggered=false`、`trigger_sample_index=0`、`overflow=false`）且全记录同向沿间隔逐一等于配置周期 → **`pre = 0` 有效，V12 冻结**（第 11 节 V12 行同步更新）。
+
+**C1：Stream 无损采集（每配置连续 3 次，脚本 `run_gate3.sh`，debug 构建）**
+
+| 配置 | 轮次 | 退出 | 进程墙钟 | 设备侧 elapsed_ms | 全记录无损判定 |
+| :--- | :--: | :--: | :--- | :--- | :--- |
+| 100 MHz，3 通道（0-2），100M 点 | ×3 | 全 0 | 18810 / 18800 / 18695 ms | 1388 / 1388 / 1387 | CH0 全部 999999 个 rising→rising 与 falling→falling 间隔恰为 100 采样（偏差 0）；CH1 恰为 200（偏差 0）；无 ASan/UBSan 报告 |
+| 20 MHz，16 通道（0-15），20M 点 | ×3 | 全 0 | 7666 / 7657 / 7704 ms | 1390 / 1391 / 1391 | CH0 间隔恰为 20；CH1 恰为 40（偏差 0）；无 ASan/UBSan 报告 |
+
+**设备吞吐与交付机制（第一轮观察 + 假设标注）**：观测事实：C1 两个配置的设备侧 `elapsed_ms ≈ 1.39 s`，线速（USB 2.0 实测约 37.5 MB/s）下交付 37.5 / 40 MB 名义耗时约 1.0 / 1.07 s。注意 37.5–40 MB 远小于板上 128 MiB 缓存，因此“先以全速采集进板上缓存、再按线速排空”的**纯缓冲解释**与观测同样相容；“产率超线速时 FPGA 冻结整个逻辑域（采样计数器与 PWM 记录同步暂停）”只是能解释记录逐采样无损（同一 PWM 相位连续、每个高低电平游程宽度 min==max）的**假设之一**，第一轮实验不能区分两者。第二轮实验（§12.4）证明：仅靠产率超线速 + 主机正常读取不可触发溢出，而完全停读 ≥5 s 可稳定触发 order=6 超容上报；交付机制的确切微架构仍属假设，待后续抓包分析。
+
+**C2（第一轮：超订阅注入，未触发溢出）**
+
+按 SPEC §5.2 新增的隐藏入口 `--allow-stream-bandwidth-oversubscribe`（默认关、不在 --help 中）放开 §7.4 的 Stream 档位与 320e6 带宽上限（档位仍限普通版 0..11），逐轮记录命令/退出码/JSON 字段/墙钟（脚本 G3-3）：
+
+| 注入配置 | 产率 | 轮次 | 观测 |
+| :--- | :--- | :--: | :--- |
+| 100 MHz × 16 ch，100M 点 | 1.6 GHz（上限 5 倍） | ×3 | 全部退出 0，`overflow=false`，`captured_samples=100000000`，CH0/CH1 全记录间隔恰为 100/200 采样（无损）；墙钟约 35.0 s；紧接的正常 Stream 采集全部退出 0 |
+| 250 MHz × 16 ch，100M 点 | 4 GHz | 1 | 同上（退出 0、无损；设备接受 code 12 的 Stream 配置） |
+| 100 MHz × 16 ch + 主机 SIGSTOP 3 s | — | 1 | 恢复后继续流式补齐，退出 0、`overflow=false`、数据无损（墙钟 37.9 s） |
+| 100 MHz × 16 ch + 主机 SIGSTOP 30 s | — | 1 | atk-cli 自身 2 s 空窗守卫先触发：退出 5 `USB_IO`（"stream data gap exceeded 2 seconds"，主机侧判定，非设备 order=6） |
+
+**第一轮结论（部分被第二轮修正）**：产率超订阅与 3 s 主机停顿均不触发 `order=6 payload[2]==1`；30 s 停轮次因 atk-cli 自身守卫未观测到设备行为。atk-cli 的 `exit 5 STREAM_OVERFLOW`（order=6 路径）保持实现，由离线回放 fixture 覆盖（`tests/replay/test_capture_replay.cpp` 场景 5）。Buffer+RLE 的超带宽（order=3 flags.bit1 → 同样映射 STREAM_OVERFLOW）在仅有 2 路 PWM 激励下亦不可达（最大 RLE 写带宽约 160 MB/s，远低于硬件上限；16 通道全翻转移需外部激励源）。**第二轮在同一固件上用完全停读 ≥5 s 稳定复现了设备侧 order=6 超容上报（见 §12.4）**。
+
+**新发现（器件行为，影响 HIL 夹具选择）**：PWM 周期 ≥ 500 counts（如 400 kHz = 500 counts）时，20 MHz 采样下 CH 上每 20.32 ms（406,400 采样，Buffer 模式同样出现，100 MHz 采样无）出现 1 个采样宽度的孤立毛刺脉冲；周期 ≤ 400 counts（500 kHz=400、2 MHz=100、1 MHz=200）在 20/100 MHz 下干净。属器件采样路径行为而非 atk-cli 数据通路缺陷（Buffer/Stream 同现）。夹具因此改用 500 kHz/30%。
+
+**atk-cli 实现修订（本轮）**：
+- Stream 模式异步传输池按 REQ-HAL-03 落地为 32 × 16 KiB（此前恒为 16）；`begin_acquisition(transfer_count)` 由调用方按模式传入。
+- ASan 构建热路径修复：`convert_to_pc/device` 的逐字节 `subspan` 交织循环仅约 7.3 MB/s，16 ch @ 20 MHz 会超过 Stream 总超时（误报 `USB_IO` 超时）；改为 u16 直接索引后约 29 MB/s，与 release 构建一致，采集不再受主机处理速度限制。
+
+### 12.4 Gate 3 第二轮：C2 硬件溢出判定（2026-12-04，同一设备 MCU 1.9 / FPGA 2.22，端口 `1-2`）
+
+**工具**：新增独立探针 `tests/hil/hil_stream_overflow_probe`（不进 ctest；源码 `tests/hil/stream_overflow_probe.cpp`）——绕开 atk-cli 全部主机侧守卫（2 s 空窗守卫、Stream 总时长守卫），直接下发 `0x11`（byte0=0x00）→ 30 ms → `0x12`（立即采集），持续读 order=1 并按通道计数，可在收到首批数据后停读 IN 端点一段可配置时长（期间不调用 read()，传输池 32 × 16 KiB URB 用尽后设备被 NAK 完全反压），逐帧记录 order=4/5/6（前 128 帧含载荷字节，其余计数并报末帧载荷）。始终以 0x15 + 等应答 + cancel_all + 有界排束 + close 收尾（REQ-PROTO-07 白名单，无禁用码字面量）。
+
+**实验矩阵与结果**（每配置 ≥2 次；探针报文中 `0x11`/`0x12` 下行 wire 字节恒为 2048/2048，即整块补零的 FPGA 外帧；`0x11` 载荷 `00 10 0a 00 65 cd 1d 00 00 00 00 00 00`（depth=500M）、`0x12` 载荷 `ff ff ff ff ff ff ff ff 01 00`；debug/ASan 构建）：
+
+| 配置（100 MHz，depth 500M 点/通道） | 完全停读 | 轮次 | 设备行为（逐字节可复现） |
+| :--- | :--: | :--: | :--- |
+| 16 ch（mask 0xFFFF），无停读 | — | ×2 | 交付 123,895,808 B（IN 端点总量，约 3.28 s ≈ 37.8 MB/s）；每通道 7,682,992 B（CH0–11）/ 7,680,960 B（CH12–15）≈ 61.5M 采样（请求 500M 的 12.3%），随后 `order=6 ff 00 01`（payload[2]==1，**超容上报**）。123.9 MB ≈ 板上 128 MiB 缓存减去已并发排空量 |
+| 16 ch，停读 5 s | 数据始发即停 | ×2 | 仅交付 622,592 B（1 个 order=4 应答 `ff 00 12 03`、无 order=5），恢复后立即 `order=6 ff 00 01`（t≈+5018 ms）——缓冲数据被丢弃 |
+| 16 ch，停读 15 s | 同上 | ×2 | 同上（622,592 B，t≈+15034 ms 报超容） |
+| 16 ch，停读 60 s | 同上 | ×2 | 同上（622,592 B，t≈+60109 ms 报超容） |
+| 3 ch（mask 0x7），停读 60 s | 同上 | ×2 | **无损完成**：每通道交付足额 62,500,016 B = 500M 采样 + 16 B 块尾（总量 188,989,440 B > 128 MiB 缓存），恢复后 4.5 s 排空，随后 `order=6 ff 00 00`（正常完成，非超容） |
+
+**可复现边界**：完全停读 3 s → 无损（第一轮 SIGSTOP 3 s，§12.3）；完全停读 ≥5 s → 恢复后立即 `order=6 payload[2]==1` 且缓冲数据不交付。产率本身（16 ch @ 100/250 MHz 超订阅、主机慢速节拍读取）从未触发超容上报——超容只在“IN 端点被完全停止 ≥5 s”或“产率超线速且主机全速读取导致累计产入 ≈ 128 MiB 上限”时出现（16 ch 无停读轮次）。3 ch @ 100 MHz 产率 ≈ 线速，任何停读均无损。机制解释（两级队列 + 采样冻结 vs 容量计数器）属**假设**，仅上述触发条件为实测事实。
+
+**atk-cli 复现（隐藏入口 `--stream-host-stall-ms <ms>`，默认 0 = 关闭、不出现在任何 --help）**：Stream 模式下收到首批 order=1 数据后停读 IN 端点指定毫秒并重置 2 s 空窗计时（该守卫无法区分注入与设备停发；其余全部守卫/校验不变；Buffer 模式传入退出 2）。复现命令（G3-4）：
+
+```bash
+atk-cli capture --out /tmp/x.bin --mode stream --rate 100M --samples 500M \
+  --channels 0-15 --timeout-ms 60000 --max-bytes 2GiB --device 1-2 \
+  --allow-stream-bandwidth-oversubscribe --stream-host-stall-ms 10000 --json
+```
+
+3 次运行全部退出 5 `STREAM_OVERFLOW`（`"error":{"code":"STREAM_OVERFLOW","message":"device reported stream overflow"}`），无 `.bin`/`.meta.json`/`.tmp` 残留，墙钟约 10.9 s；每次紧接的正常 Stream 采集（20 MHz × 16 ch × 2M 点，无插拔、无 reset）退出 0、`captured_samples=2000000`、无损。已固化到 `tests/hil/run_gate3.sh` G3-4。
+
+**Gate 3 §8 第 2 项（人为制造超带宽或超容 → 退出 5 STREAM_OVERFLOW）的真机判据已满足**：exit 5 由设备侧 order=6 payload[2]==1 驱动（非主机侧守卫），且设备在每次溢出后完全恢复。

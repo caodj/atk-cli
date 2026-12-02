@@ -1,0 +1,414 @@
+#!/usr/bin/env bash
+# tests/hil/run_gate3.sh — SPEC §8 Gate 3 Stream 模式真机 HIL（C1 / C2 / V12）。
+#
+# Not registered in ctest; run manually against a connected DL16 with the
+# fixture PWM0→CH0 and PWM1→CH1 wired and grounded (SPEC §8 fixture).
+#
+# Usage:
+#   tests/hil/run_gate3.sh [output-dir]
+# Environment overrides:
+#   ATK_CLI        atk-cli binary       (default: <repo>/build/debug/atk-cli —
+#                  C1 要求 ASan/UBSan 构建零报错，故默认 debug 而非 release)
+#   ATK_EDGE_CHECK stream edge checker  (default: <dir of ATK_CLI>/tests/hil_stream_edge_check)
+#   ATK_DEVICE     USB port path        (default: 1-2)
+#   ATK_HIL_OUT    output directory     (default: mktemp -d, never inside the repo)
+#
+# The script talks to the device only through atk-cli. It never issues
+# bootloader / firmware-update / MCU-restart opcodes (REQ-PROTO-07) and never
+# calls reset; the only persistent state it creates is the PWM configuration,
+# and both channels are disabled again on exit (including on early abort).
+# No capture artifacts are written inside the repository.
+#
+# Cases:
+#   G3-1  C1(a): stream 100 MHz, 3 ch, 100M samples ×3 — exit 0, no loss
+#         (every same-direction edge interval == period ±1 sample over the
+#         WHOLE record, measured by hil_stream_edge_check), no sanitizer report.
+#   G3-2  C1(b): stream 20 MHz, 16 ch, 20M samples ×3 — same criteria.
+#   G3-3  C2: oversubscribed stream injection (rate×channels far above the
+#         320 MHz SPEC §4.6 limit, via the hidden
+#         --allow-stream-bandwidth-oversubscribe entry) ×3 + a 3 s host-stall
+#         run. 2026-12-03/04 firmware (MCU 1.9 / FPGA 2.22) delivers these
+#         losslessly with exit 0 / overflow=false (see DL16_PROTOCOL.md
+#         §12.3 for the mechanism discussion). Offline coverage of exit 5
+#         STREAM_OVERFLOW: replay fixture, test_capture_replay.
+#   G3-4  C2 decisive: hidden host-stall injection (--stream-host-stall-ms,
+#         OFF by default, not in --help) ×3 — stop reading the IN endpoint
+#         for 10 s once data starts → the device reports order=6
+#         payload[2]==1 ("采集的数据超出硬件容量上限", upstream
+#         thread_work.cpp L338-L343/L563) → atk-cli must exit 5
+#         STREAM_OVERFLOW with no .bin/.meta.json/.tmp residue, and a normal
+#         capture right after each run must exit 0 without replug or reset
+#         (device fully recovers).
+#
+# Fixture note: PWM1 uses 500 kHz/30% (400 PWM counts, 40 samples @ 20 MHz).
+# 400 kHz/30% (500 PWM counts) is mathematically exact but exhibits a DL16
+# sampling artifact at 20 MHz (1-sample spikes every 20.32 ms, buffer mode
+# too — device behavior, not an atk-cli defect; see docs §12.3) and is
+# therefore avoided for the no-loss criterion.
+
+set -u
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CLI="${ATK_CLI:-$ROOT/build/debug/atk-cli}"
+DEV="${ATK_DEVICE:-1-2}"
+EDGE_CHECK="${ATK_EDGE_CHECK:-$(dirname "$CLI")/tests/hil_stream_edge_check}"
+
+OUT="${1:-${ATK_HIL_OUT:-}}"
+if [ -z "$OUT" ]; then
+    OUT="$(mktemp -d /tmp/atk-gate3.XXXXXX)"
+fi
+mkdir -p "$OUT"
+LOGS="$OUT/logs"
+mkdir -p "$LOGS"
+
+PASS_COUNT=0
+FAIL_COUNT=0
+declare -a SUMMARY=()
+CASE_ID=""
+CASE_TITLE=""
+CASE_OK=1
+RC=0
+LAST_MS=0
+
+cleanup() {
+    local rc=$?
+    "$CLI" pwm --ch 0 --disable --device "$DEV" --json >/dev/null 2>&1
+    "$CLI" pwm --ch 1 --disable --device "$DEV" --json >/dev/null 2>&1
+    exit "$rc"
+}
+trap cleanup EXIT
+
+# ---------------------------------------------------------------- helpers ---
+
+die() {
+    printf 'FATAL: %s\n' "$*" >&2
+    exit 2
+}
+
+now_ms() {
+    printf '%s\n' "$(( ${EPOCHREALTIME/./} / 1000 ))"
+}
+
+# run_cli <tag> [args...] — run "$CLI" with wall-time measurement.
+# Sets RC and LAST_MS; keeps stdout at $LOGS/<tag>.out, stderr at <tag>.err.
+run_cli() {
+    local tag="$1"
+    shift
+    local t0
+    t0="$(now_ms)"
+    printf 'cmd:'
+    printf ' %q' "$CLI" "$@"
+    printf '\n'
+    "$CLI" "$@" >"$LOGS/$tag.out" 2>"$LOGS/$tag.err"
+    RC=$?
+    LAST_MS="$(( $(now_ms) - t0 ))"
+    printf 'rc=%s  %s ms\n' "$RC" "$LAST_MS"
+}
+
+# jget <json-file> <dotted.path> — print a JSON value, exit non-zero when missing.
+jget() {
+    python3 - "$1" "$2" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        cur = json.load(f)
+    for part in sys.argv[2].split("."):
+        cur = cur[int(part)] if isinstance(cur, list) else cur[part]
+    if cur is True:
+        print("true")
+    elif cur is False:
+        print("false")
+    elif cur is None:
+        print("null")
+    else:
+        print(cur)
+except Exception:
+    sys.exit(1)
+PY
+}
+
+# json_line <file> <path>... — one-line summary "path=value ..." (missing → skip).
+json_line() {
+    local f="$1"
+    shift
+    local out="" p v
+    for p in "$@"; do
+        if v="$(jget "$f" "$p" 2>/dev/null)"; then
+            out+="$p=$v "
+        fi
+    done
+    printf 'json: %s\n' "${out% }"
+}
+
+# leftover_count <bin-base> — 0 iff no .bin/.meta.json/.tmp artifacts remain.
+leftover_count() {
+    find "$OUT" -maxdepth 1 -name "$(basename "$1").bin*" 2>/dev/null | wc -l
+}
+
+ok() { printf '  PASS  %s\n' "$1"; }
+bad() {
+    printf '  FAIL  %s\n' "$1"
+    CASE_OK=0
+}
+# chk <desc> <cond> — pass iff cond == 0.
+chk() {
+    if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi
+}
+# eqchk <desc> <got> <want>
+eqchk() {
+    if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got: $2, want: $3)"; fi
+}
+
+begin_case() {
+    CASE_ID="$1"
+    CASE_TITLE="$2"
+    CASE_OK=1
+    printf '\n===== %s : %s =====\n' "$CASE_ID" "$CASE_TITLE"
+}
+
+end_case() {
+    if [ "$CASE_OK" -eq 0 ]; then
+        printf -- '=> %s FAIL\n' "$CASE_ID"
+        SUMMARY+=("$CASE_ID  FAIL")
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+    else
+        printf -- '=> %s PASS\n' "$CASE_ID"
+        SUMMARY+=("$CASE_ID  PASS")
+        PASS_COUNT=$((PASS_COUNT + 1))
+    fi
+}
+
+# pwm_set <tag> <ch> <freq> <duty> — enable a PWM channel, print actuals.
+pwm_set() {
+    run_cli "$1" pwm --ch "$2" --freq "$3" --duty "$4" --enable --device "$DEV" --json
+    json_line "$LOGS/$1.out" pwm.actual_freq_hz pwm.actual_duty_pct
+}
+
+# no_sanitizer_report <tag> — 0 iff stderr has no ASan/UBSan/SealGuard/abort noise.
+no_sanitizer_report() {
+    if grep -Eq 'ERROR: AddressSanitizer|ERROR: LeakSanitizer|SUMMARY: UndefinedBehaviorSanitizer|runtime error|SealGuard|Aborted' \
+        "$LOGS/$1.err" 2>/dev/null; then
+        return 1
+    fi
+    return 0
+}
+
+# assert_stream_run <tag> <bin> <expected-samples> — capture JSON contract for
+# a no-trigger stream run (exit 0 already asserted by the caller via RC).
+assert_stream_run() {
+    local tag="$1" bin="$2" want_samples="$3"
+    json_line "$LOGS/$tag.out" result.captured_samples result.overflow \
+        result.triggered result.trigger_sample_index result.elapsed_ms
+    eqchk "exit 0" "$RC" "0"
+    eqchk "captured_samples == $want_samples" \
+        "$(jget "$LOGS/$tag.out" result.captured_samples 2>/dev/null || echo missing)" "$want_samples"
+    eqchk "overflow == false" \
+        "$(jget "$LOGS/$tag.out" result.overflow 2>/dev/null || echo missing)" "false"
+    eqchk "triggered == false" \
+        "$(jget "$LOGS/$tag.out" result.triggered 2>/dev/null || echo missing)" "false"
+    eqchk "trigger_sample_index == 0" \
+        "$(jget "$LOGS/$tag.out" result.trigger_sample_index 2>/dev/null || echo missing)" "0"
+    if grep -q '"trigger_source"' "$LOGS/$tag.out"; then
+        bad "JSON must not contain trigger_source for --trigger none"
+    else
+        ok "JSON has no trigger_source field"
+    fi
+    if no_sanitizer_report "$tag"; then
+        ok "no sanitizer/SealGuard report on stderr"
+    else
+        bad "sanitizer/SealGuard/abort noise found on stderr"
+    fi
+    chk "no stray .tmp artifacts" \
+        "$(find "$OUT" -maxdepth 1 -name "$(basename "$bin").tmp*" 2>/dev/null | wc -l)"
+}
+
+# edge_check <tag> <bin> <samples> <rate> <spec0> <spec1> — whole-record
+# same-direction edge interval check (period ±1 sample) via hil_stream_edge_check.
+edge_check() {
+    local tag="$1" bin="$2" samples="$3" rate="$4" spec0="$5" spec1="$6"
+    if [ ! -x "$EDGE_CHECK" ]; then
+        bad "edge checker missing/not executable: $EDGE_CHECK"
+        return
+    fi
+    local t0
+    t0="$(now_ms)"
+    printf 'cmd:'
+    printf ' %q' "$EDGE_CHECK" "$bin" "$samples" "$rate" "$spec0" "$spec1"
+    printf '\n'
+    "$EDGE_CHECK" "$bin" "$samples" "$rate" "$spec0" "$spec1" \
+        >"$LOGS/$tag.edges" 2>"$LOGS/$tag.edges.err"
+    RC=$?
+    printf 'rc=%s  %s ms\n' "$RC" "$(( $(now_ms) - t0 ))"
+    sed -n '2,20p' "$LOGS/$tag.edges"
+    eqchk "edge intervals == period ±1 sample over whole record (exit 0)" "$RC" "0"
+}
+
+# ----------------------------------------------------- G3-1 : C1(a) 100 MHz --
+
+begin_case "G3-1" "stream 100 MHz, 3 ch (0-2), 100M samples ×3; PWM0 1M/50, PWM1 500k/30"
+pwm_set g31-pwm0 0 1M 50
+chk "pwm0 enable exit 0" "$RC"
+pwm_set g31-pwm1 1 500k 30
+chk "pwm1 enable exit 0" "$RC"
+
+for run in 1 2 3; do
+    tag="g31-r$run"
+    if [ "$run" -eq 1 ]; then
+        # 首轮带 --log-level debug：回显下发的 0x11 / 0x12 载荷字节（V12 证据）。
+        run_cli "$tag" capture --out "$OUT/g31_r$run.bin" --mode stream --rate 100M \
+            --samples 100M --channels 0-2 --device "$DEV" --log-level debug --json
+        printf '  0x11 frame bytes (debug log): '
+        grep -o '0x11 payload: .*' "$LOGS/$tag.err" | head -1
+        P11="$(grep -o '0x11 payload: .*' "$LOGS/$tag.err" | head -1)"
+        if printf '%s' "$P11" | grep -q '00 10 0a 00 e1 f5 05 00 00 00 00 00 00'; then
+            ok "stream 0x11 payload matches: byte0=0(stream) byte2=0a(100M) bytes8-12=00 (V12)"
+        else
+            bad "stream 0x11 payload unexpected: $P11"
+        fi
+    else
+        run_cli "$tag" capture --out "$OUT/g31_r$run.bin" --mode stream --rate 100M \
+            --samples 100M --channels 0-2 --device "$DEV" --json
+    fi
+    assert_stream_run "$tag" "$OUT/g31_r$run.bin" 100000000
+    edge_check "$tag" "$OUT/g31_r$run.bin" 100000000 100000000 0:100:50 1:200:60
+done
+end_case
+
+# ----------------------------------------------------- G3-2 : C1(b) 20 MHz --
+
+begin_case "G3-2" "stream 20 MHz, 16 ch (0-15), 20M samples ×3"
+for run in 1 2 3; do
+    tag="g32-r$run"
+    run_cli "$tag" capture --out "$OUT/g32_r$run.bin" --mode stream --rate 20M \
+        --samples 20M --channels 0-15 --device "$DEV" --json
+    assert_stream_run "$tag" "$OUT/g32_r$run.bin" 20000000
+    edge_check "$tag" "$OUT/g32_r$run.bin" 20000000 20000000 0:20:10 1:40:12
+done
+end_case
+
+# ------------------------------------------- G3-3 : C2 overflow injection --
+
+begin_case "G3-3" "C2 injection: oversubscribed stream (hidden entry) ×3 + host-stall run"
+printf '  note: 2026-12-03/04 firmware (MCU 1.9 / FPGA 2.22) delivers oversubscribed\n'
+printf '  stream injection LOSSLESSLY with exit 0 / overflow=false when atk-cli paces\n'
+printf '  the reads (the device throttles/stretches; see DL16_PROTOCOL.md §12.3).\n'
+printf '  The decisive order=6 payload[2]==1 overflow is reproduced by G3-4 below\n'
+printf '  (hidden host-stall injection).\n'
+
+for run in 1 2 3; do
+    tag="g33-r$run"
+    run_cli "$tag" capture --out "$OUT/g33_r$run.bin" --mode stream --rate 100M \
+        --samples 100M --channels 0-15 --timeout-ms 20000 \
+        --allow-stream-bandwidth-oversubscribe --device "$DEV" --log-level debug --json
+    printf '  0x11 frame bytes (debug log): '
+    grep -o '0x11 payload: .*' "$LOGS/$tag.err" | head -1
+    json_line "$LOGS/$tag.out" result.captured_samples result.overflow \
+        result.triggered result.trigger_sample_index
+    eqchk "injection run $run: exit 0 (device flow-controls instead of overflowing)" "$RC" "0"
+    eqchk "injection run $run: overflow == false (device never asserted order=6)" \
+        "$(jget "$LOGS/$tag.out" result.overflow 2>/dev/null || echo missing)" "false"
+    eqchk "injection run $run: captured_samples == 100000000" \
+        "$(jget "$LOGS/$tag.out" result.captured_samples 2>/dev/null || echo missing)" "100000000"
+    if no_sanitizer_report "$tag"; then
+        ok "injection run $run: no sanitizer/SealGuard report on stderr"
+    else
+        bad "injection run $run: sanitizer/SealGuard/abort noise on stderr"
+    fi
+    edge_check "$tag" "$OUT/g33_r$run.bin" 100000000 100000000 0:100:50 1:200:60
+    # 紧接的正常 Stream 采集（不插拔、不 reset）必须退出 0。
+    fu="g33-fu$run"
+    run_cli "$fu" capture --out "$OUT/g33_fu$run.bin" --mode stream --rate 20M \
+        --samples 2M --channels 0-15 --device "$DEV" --json
+    eqchk "follow-up capture after injection $run: exit 0" "$RC" "0"
+    eqchk "follow-up captured_samples == 2000000" \
+        "$(jget "$LOGS/$fu.out" result.captured_samples 2>/dev/null || echo missing)" "2000000"
+done
+
+# 主机停顿 3 s（SIGSTOP atk-cli）：设备节流/缓冲适配主机节奏，恢复后数据无损。
+# （超过 2 s 的停顿会触发 atk-cli 自身的 2 s 空窗守卫 → exit 5 USB_IO —— 主机侧
+# 判定，非设备侧 order=6；≥5 s 的完全停读由 G3-4 的隐藏停读注入绕开该守卫复现
+# 设备侧 order=6 payload[2]==1。）
+tag="g33-stall"
+printf 'cmd:'
+printf ' %q' "$CLI" capture --out "$OUT/g33_stall.bin" --mode stream --rate 100M \
+    --samples 100M --channels 0-15 --timeout-ms 30000 \
+    --allow-stream-bandwidth-oversubscribe --device "$DEV" --json
+printf '\n'
+T0="$(now_ms)"
+"$CLI" capture --out "$OUT/g33_stall.bin" --mode stream --rate 100M \
+    --samples 100M --channels 0-15 --timeout-ms 30000 \
+    --allow-stream-bandwidth-oversubscribe --device "$DEV" --json \
+    >"$LOGS/$tag.out" 2>"$LOGS/$tag.err" &
+CAP_PID=""
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 0.2
+    CAP_PID="$(pgrep -x "$(basename "$CLI")" | head -1)"
+    [ -n "$CAP_PID" ] && break
+done
+if [ -n "$CAP_PID" ]; then
+    kill -STOP "$CAP_PID"
+    sleep 3
+    kill -CONT "$CAP_PID"
+    printf '  host stalled (SIGSTOP) for 3 s at pid %s\n' "$CAP_PID"
+else
+    printf '  WARN: could not find capture pid for stall sub-step\n'
+fi
+wait
+RC=$?
+LAST_MS="$(( $(now_ms) - T0 ))"
+printf 'rc=%s  %s ms\n' "$RC" "$LAST_MS"
+eqchk "3 s host stall mid-stream: exit 0 (device throttles, no overflow)" "$RC" "0"
+eqchk "stall run: overflow == false" \
+    "$(jget "$LOGS/$tag.out" result.overflow 2>/dev/null || echo missing)" "false"
+edge_check "$tag" "$OUT/g33_stall.bin" 100000000 100000000 0:100:50 1:200:60
+end_case
+
+# ------------------------------------- G3-4 : C2 decisive host-stall overflow --
+
+begin_case "G3-4" "C2 decisive: hidden host-stall injection ×3 → exit 5 STREAM_OVERFLOW; device recovers"
+printf '  note: hidden --stream-host-stall-ms (OFF by default, not in --help) stops\n'
+printf '  reading the IN endpoint for 10 s once data starts. MCU 1.9 / FPGA 2.22\n'
+printf '  then reports order=6 payload[2]==1 (hardware capacity exceeded) and\n'
+printf '  atk-cli must exit 5 STREAM_OVERFLOW with no output residue. A normal\n'
+printf '  capture right after each run must exit 0 without replug or reset.\n'
+for run in 1 2 3; do
+    tag="g34-r$run"
+    run_cli "$tag" capture --out "$OUT/g34_r$run.bin" --mode stream --rate 100M \
+        --samples 500M --channels 0-15 --timeout-ms 60000 --max-bytes 2GiB \
+        --allow-stream-bandwidth-oversubscribe --stream-host-stall-ms 10000 \
+        --device "$DEV" --json
+    eqchk "stall injection $run: exit 5 (device-reported stream overflow)" "$RC" "5"
+    eqchk "stall injection $run: JSON error.code == STREAM_OVERFLOW" \
+        "$(jget "$LOGS/$tag.out" error.code 2>/dev/null || echo missing)" "STREAM_OVERFLOW"
+    chk "stall injection $run: no .bin/.meta.json/.tmp residue" \
+        "$(find "$OUT" -maxdepth 1 -name "g34_r$run.*" 2>/dev/null | wc -l)"
+    if no_sanitizer_report "$tag"; then
+        ok "stall injection $run: no sanitizer/SealGuard report on stderr"
+    else
+        bad "stall injection $run: sanitizer/SealGuard/abort noise on stderr"
+    fi
+    # 紧接的正常 Stream 采集（不插拔、不 reset）必须退出 0 且无损（设备完全恢复）。
+    fu="g34-fu$run"
+    run_cli "$fu" capture --out "$OUT/g34_fu$run.bin" --mode stream --rate 20M \
+        --samples 2M --channels 0-15 --device "$DEV" --json
+    eqchk "follow-up capture after overflow $run: exit 0" "$RC" "0"
+    eqchk "follow-up captured_samples == 2000000" \
+        "$(jget "$LOGS/$fu.out" result.captured_samples 2>/dev/null || echo missing)" "2000000"
+    eqchk "follow-up overflow == false" \
+        "$(jget "$LOGS/$fu.out" result.overflow 2>/dev/null || echo missing)" "false"
+done
+end_case
+
+# ---------------------------------------------------------------- summary ---
+
+printf '\n===== summary =====\n'
+for line in "${SUMMARY[@]}"; do
+    printf '  %s\n' "$line"
+done
+printf '  total: %d pass, %d fail\n' "$PASS_COUNT" "$FAIL_COUNT"
+printf 'output kept for audit: %s\n' "$OUT"
+
+if [ "$FAIL_COUNT" -eq 0 ]; then
+    exit 0
+fi
+exit 1

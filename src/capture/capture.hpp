@@ -77,6 +77,13 @@ struct CaptureRequest {
     RleMode rle_mode{RleMode::auto_select};
     std::uint32_t timeout_ms{k_default_timeout_ms};
     std::uint64_t max_bytes{k_default_max_bytes};
+    // Gate 3 C2 硬件 Stream 溢出注入（隐藏选项，默认关）：跳过 §4.6 的
+    // rate×channels ≤ 320e6 带宽校验，让设备自身上报 order=6 溢出。
+    bool stream_bandwidth_oversubscribe{false};
+    // Gate 3 C2 硬件 Stream 溢出注入（隐藏选项，默认 0 = 不停读）：收到首批 order=1
+    // 数据后停止读 IN 端点指定毫秒（绕开 2 s 空窗守卫），复现设备侧 order=6
+    // payload[2]==1（DL16_PROTOCOL.md §12.3）。仅限 --mode stream。
+    std::uint32_t stream_host_stall_ms{0U};
     std::string_view output_bin_path;
     std::string_view atk_cli_version{"0.1.0"};
     std::string_view timestamp_utc; // 为空时自动取当前 UTC 时间
@@ -123,6 +130,8 @@ struct ValidatedCaptureConfig {
     std::array<std::uint8_t, proto::k_trigger_payload_len> trigger_payload{};
     std::uint32_t timeout_ms{k_default_timeout_ms};
     std::uint64_t max_bytes{k_default_max_bytes};
+    // 隐藏选项透传（仅 Stream 热路径使用；见 CaptureRequest::stream_host_stall_ms）。
+    std::uint32_t stream_host_stall_ms{0U};
     MemoryBudget budget{};
     std::string_view output_bin_path;
     std::string_view atk_cli_version;

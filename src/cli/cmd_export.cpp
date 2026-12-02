@@ -67,7 +67,8 @@ struct ParsedExportArgs {
         return make_error(ErrorCode::invalid_args, "invalid export arguments");
     case storage::ExportError::exceeds_max_bytes:
         return make_error(ErrorCode::exceeds_max_bytes,
-                          "predicted or actual export output exceeds --max-bytes");
+                          "predicted or actual export output exceeds --max-bytes",
+                          "narrow --from/--to or --channels, or increase --max-bytes");
     case storage::ExportError::open_failed:
         return make_error(ErrorCode::io_write, "failed to open export output file");
     case storage::ExportError::write_failed:

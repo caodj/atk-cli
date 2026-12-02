@@ -26,6 +26,11 @@ enum class HalError : std::uint8_t {
     buffer_too_small,
 };
 
+// 异步 IN 传输池规格（REQ-HAL-03；每传输 16 KiB，上游为 40 × 16 KiB，
+// 见 usb_base.h:L20-L22）：Buffer 模式 ≥ 16 个、Stream 模式 ≥ 32 个。
+inline constexpr std::size_t k_pool_transfer_count_buffer = 16U;
+inline constexpr std::size_t k_pool_transfer_count_stream = 32U;
+
 class Transport {
 public:
     virtual ~Transport() = default;
@@ -51,7 +56,10 @@ public:
 
     // 进入采集热路径前调用（在 SealGuard 之外）：真机启动异步 IN 传输池与事件线程。
     // 此前的握手阶段 read() 为按调用方缓冲长度的同步读（DL16_PROTOCOL.md §5.3）。
-    [[nodiscard]] virtual std::expected<void, HalError> begin_acquisition() noexcept {
+    // transfer_count 为池内 16 KiB 异步传输个数（REQ-HAL-03：Buffer ≥ 16、Stream ≥ 32）。
+    [[nodiscard]] virtual std::expected<void, HalError>
+    begin_acquisition(std::size_t transfer_count) noexcept {
+        static_cast<void>(transfer_count);
         return {};
     }
 

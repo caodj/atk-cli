@@ -285,6 +285,15 @@ void test_error_code_exit_table() {
     }
 }
 
+// 隐藏选项（Gate 3 C2，SPEC §5.2）：不得出现在任何 --help 文本中。
+void test_hidden_option_not_in_help() {
+    const auto capture_help = invoke_cli({"atk-cli", "capture", "--help"});
+    atk::test::check(capture_help.exit_code == atk::cli::ExitCode::ok &&
+                         !capture_help.out_text.contains("oversubscribe") &&
+                         !capture_help.out_text.contains("host-stall"),
+                     "hidden oversubscribe/stall options must not appear in capture --help");
+}
+
 void test_help_version_and_deferred() {
     const auto no_args = invoke_cli({"atk-cli"});
     atk::test::check(no_args.exit_code == atk::cli::ExitCode::ok && !no_args.out_text.empty() &&
@@ -537,6 +546,7 @@ void test_pwm_cli() {
 int main() {
     test_error_code_exit_table();
     test_help_version_and_deferred();
+    test_hidden_option_not_in_help();
     test_capture_illegal_combinations_criterion8_part1();
     test_capture_illegal_combinations_criterion8_part2();
     test_cli_units_and_duration_rules();

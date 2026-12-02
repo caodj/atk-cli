@@ -50,9 +50,12 @@ struct AvailableRates {
 };
 
 // 查询并校验采样率在 v1 对应模式与启用通道数下是否可用（拒绝 Plus 专有档位 12/13）。
+// allow_oversubscribed_bandwidth 仅用于 capture 隐藏选项（Gate 3 C2 硬件 Stream 溢出
+// 注入，SPEC §5.2/§7.2）：跳过 Stream 模式 rate×channels ≤ 320e6 的产物带宽校验，
+// 其余校验（档位仍限 Stream 0..9、通道数 1..16）不变；默认 false，行为与原契约一致。
 [[nodiscard]] std::expected<SampleRateInfo, ProtoError>
-lookup_sample_rate(std::uint64_t rate_hz, CaptureMode mode,
-                   std::uint8_t enabled_channel_count) noexcept;
+lookup_sample_rate(std::uint64_t rate_hz, CaptureMode mode, std::uint8_t enabled_channel_count,
+                   bool allow_oversubscribed_bandwidth = false) noexcept;
 
 // 列出 v1 当前模式与启用通道数下的全部可用档位（供错误 hint 展示）。
 [[nodiscard]] AvailableRates available_sample_rates(CaptureMode mode,
@@ -68,6 +71,9 @@ struct CaptureConfigParams {
     std::uint64_t depth{0ULL};
     std::uint8_t pre_trigger_pct{10U};
     std::uint8_t enabled_channel_count{1U};
+    // 仅 capture 隐藏选项（硬件 Stream 溢出注入）置 true：Stream 采样率校验跳过
+    // 320e6 带宽上限（SPEC §5.2/§7.2）。
+    bool allow_oversubscribed_bandwidth{false};
 };
 
 struct EncodedConfig {

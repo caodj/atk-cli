@@ -35,10 +35,6 @@ constexpr std::array<std::uint32_t, 256U> k_crc32_table = make_crc32_table();
     return buf.subspan(idx, 1U).front();
 }
 
-[[nodiscard]] std::uint8_t byte_at(std::span<const std::uint8_t> buf, std::size_t idx) noexcept {
-    return buf.subspan(idx, 1U).front();
-}
-
 void write_u32_le(std::span<std::uint8_t> dst, std::size_t offset, std::uint32_t value) noexcept {
     byte_at(dst, offset) = static_cast<std::uint8_t>(value & 0xFFU);
     byte_at(dst, offset + 1U) = static_cast<std::uint8_t>((value >> 8U) & 0xFFU);
@@ -46,31 +42,45 @@ void write_u32_le(std::span<std::uint8_t> dst, std::size_t offset, std::uint32_t
     byte_at(dst, offset + 3U) = static_cast<std::uint8_t>((value >> 24U) & 0xFFU);
 }
 
+// 交织/反交织是采集热路径（[READOUT]/[STREAMING]）逐块操作：经 raw 指针按字节访问
+// （uint8_t 存储只经 uint8_t 左值读写，无别名 UB；REQ-PROTO-06 往返属性测试覆盖字节
+// 语义），避免 ASan 构建下逐字节 subspan 构造的开销（Gate 3 实测 subspan 版本仅约
+// 7 MB/s，16 通道 @ 20 MHz Stream 会超过总超时；见 DL16_PROTOCOL.md §12.3）。
+// 前置条件（convert_to_device/convert_to_pc 已校验）：两缓冲等长且为 2048 字节倍数，
+// 块内偏移均 < 2048。
+// NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic,
+// cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
 void interleave_one_block_to_device(std::span<const std::uint8_t> src_block,
                                     std::span<std::uint8_t> dst_block) noexcept {
+    const auto* src = src_block.data();
+    auto* dst = dst_block.data();
     for (std::size_t slot = 0U; slot < k_fpga_plane_u16_count; ++slot) {
         const std::size_t src_group = slot * k_fpga_plane_count * 2U;
         for (std::size_t plane = 0U; plane < k_fpga_plane_count; ++plane) {
             const std::size_t src_pos = src_group + (plane * 2U);
             const std::size_t dst_pos = (plane * k_fpga_plane_bytes) + (slot * 2U);
-            byte_at(dst_block, dst_pos) = byte_at(src_block, src_pos);
-            byte_at(dst_block, dst_pos + 1U) = byte_at(src_block, src_pos + 1U);
+            dst[dst_pos] = src[src_pos];
+            dst[dst_pos + 1U] = src[src_pos + 1U];
         }
     }
 }
 
 void interleave_one_block_to_pc(std::span<const std::uint8_t> src_block,
                                 std::span<std::uint8_t> dst_block) noexcept {
+    const auto* src = src_block.data();
+    auto* dst = dst_block.data();
     for (std::size_t slot = 0U; slot < k_fpga_plane_u16_count; ++slot) {
         const std::size_t dst_group = slot * k_fpga_plane_count * 2U;
         for (std::size_t plane = 0U; plane < k_fpga_plane_count; ++plane) {
             const std::size_t src_pos = (plane * k_fpga_plane_bytes) + (slot * 2U);
             const std::size_t dst_pos = dst_group + (plane * 2U);
-            byte_at(dst_block, dst_pos) = byte_at(src_block, src_pos);
-            byte_at(dst_block, dst_pos + 1U) = byte_at(src_block, src_pos + 1U);
+            dst[dst_pos] = src[src_pos];
+            dst[dst_pos + 1U] = src[src_pos + 1U];
         }
     }
 }
+// NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic,
+// cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
 
 } // namespace
 
