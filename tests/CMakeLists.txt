@@ -19,6 +19,7 @@ atk_add_unit_test(test_proto_codec atk_proto)
 atk_add_unit_test(test_proto_transpose atk_proto)
 atk_add_unit_test(test_cli_parse atk_cli_lib atk_proto)
 atk_add_unit_test(test_cli_json atk_cli_lib)
+atk_add_unit_test(test_cli_app atk_cli_app atk_capture atk_hal atk_proto atk_cli_lib)
 atk_add_unit_test(test_storage_sha256 atk_storage)
 atk_add_unit_test(test_storage_writer atk_storage atk_proto atk_cli_lib)
 atk_add_unit_test(test_hal_replay atk_hal atk_proto)
@@ -53,3 +54,12 @@ set_tests_properties(cli_version PROPERTIES
 add_test(NAME cli_unknown_command_exit_2
     COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:atk-cli> -DARG=bogus-command -DEXPECTED=2
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_result.cmake)
+
+# CLI 进程级契约与离线 replay 端到端测试（准则 3 & 7）
+add_test(NAME test_cli_process
+    COMMAND ${CMAKE_COMMAND}
+            -DBIN=$<TARGET_FILE:atk-cli>
+            -DFIXTURES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/replay/fixtures
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_process_work
+            -DVERSION=${PROJECT_VERSION}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_process.cmake)

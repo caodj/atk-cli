@@ -45,6 +45,18 @@ git ls-files -- '*.cpp' '*.hpp' | xargs -r clang-format -i            # 格式�
 git ls-files -- '*.cpp' '*.hpp' | xargs -r clang-format --dry-run --Werror   # 检查（CI 同款）
 ```
 
+## 离线回放测试（`--replay`）
+
+Gate 1 离线验收提供非默认入口 `capture --replay <file.frames>`，以符合 [`tests/replay/fixtures/README.md`](tests/replay/fixtures/README.md) 第 3 节格式的 `.frames` 文件驱动完整 `capture` 状态机与原子落盘流程（不访问真实 USB 设备；若实际下发 OUT 字节与 fixture 不一致则以非 0 退出码 `USB_IO` 失败）：
+
+```bash
+./build/debug/atk-cli capture \
+  --replay tests/replay/fixtures/synth_buffer_non_rle_offset.frames \
+  --out /tmp/replay_cap.bin \
+  --mode buffer --rate 20M --samples 400 --channels 0,3,8,15 \
+  --threshold 1.65 --trigger 0:rising --pre-trigger 10 --rle off --json
+```
+
 ## 设备访问（Linux）
 
 ```bash

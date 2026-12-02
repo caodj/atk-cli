@@ -140,12 +140,22 @@ atk_configure_target(atk_capture)
 target_include_directories(atk_capture PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(atk_capture PUBLIC atk_hal atk_storage atk_proto atk_cli_lib atk_core)
 
+# [L6] CLI 子命令分发与应用层
+add_library(atk_cli_app STATIC
+    src/cli/app.cpp
+    src/cli/cmd_capture.cpp
+    src/cli/cmd_device.cpp
+)
+atk_configure_target(atk_cli_app)
+target_include_directories(atk_cli_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(atk_cli_app PUBLIC atk_capture atk_hal atk_storage atk_proto atk_cli_lib atk_core)
+
 # [L6] CLI 可执行文件
 add_executable(atk-cli
     src/main.cpp
 )
 atk_configure_target(atk-cli)
-target_link_libraries(atk-cli PRIVATE atk_cli_lib atk_proto atk_core)
+target_link_libraries(atk-cli PRIVATE atk_cli_app atk_core)
 target_compile_definitions(atk-cli PRIVATE ATK_CLI_VERSION="${PROJECT_VERSION}")
 
 # === 5. 测试 ===
