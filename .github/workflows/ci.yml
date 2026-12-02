@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# 同一个分支/PR 有新提交时，自动取消旧的排队任务
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format:
+    name: Format Check (clang-format)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install clang-format
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format
+
+      - name: Check formatting on tracked C++ files
+        run: |
+          git ls-files -- '*.cpp' '*.hpp' '*.h' '*.cc' '*.hh' \
+            | xargs -r clang-format --dry-run --Werror
+
+  build:
+    name: Build (${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [debug, release]
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang clang-tidy ninja-build
+
+      - name: Configure and build (${{ matrix.preset }})
+        run: cmake --workflow --preset ${{ matrix.preset }}
+
+  all-green:
+    name: All Checks Passed
+    if: always()
+    needs: [format, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify required jobs
+        run: |
+          if [[ "${{ needs.format.result }}" != "success" || "${{ needs.build.result }}" != "success" ]]; then
+            echo "One or more required jobs failed."
+            exit 1
+          fi
