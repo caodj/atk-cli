@@ -29,7 +29,7 @@
 #   G3-3  C2: oversubscribed stream injection (rate×channels far above the
 #         320 MHz SPEC §4.6 limit, via the hidden
 #         --allow-stream-bandwidth-oversubscribe entry) ×3 + a 3 s host-stall
-#         run. 2026-12-03/04 firmware (MCU 1.9 / FPGA 2.22) delivers these
+#         run. 2026-12-03 firmware (MCU 1.9 / FPGA 2.22) delivers these
 #         losslessly with exit 0 / overflow=false (see DL16_PROTOCOL.md
 #         §12.3 for the mechanism discussion). Offline coverage of exit 5
 #         STREAM_OVERFLOW: replay fixture, test_capture_replay.
@@ -58,6 +58,15 @@
 #         config.threshold_v == actual_threshold_v == 1.6 (0x11 wire byte
 #         1 = 0x10 in the debug echo) and CH0/CH1 summary frequency/duty
 #         error 0 vs the configured PWM values.
+#   G3-7  C7/V10 threshold boundaries + 0.1 V step (DL16_PROTOCOL.md §12.6):
+#         --threshold 5.0 / -5.0 / 1.1 must be ACCEPTED by the firmware
+#         (exit 0, full data delivery) in BOTH stream and buffer mode, with
+#         the 0x11 wire byte 1 = 0x32 / 0xB2 / 0x0B. Measured data behavior
+#         on the 3.3 V CMOS fixture: -5.0 → constant high; positive
+#         thresholds (1.1..5.0) all toggle 1 MHz/50% — the naive "constant
+#         low at +5.0" comparator model was FALSIFIED on this device
+#         (positive-side digitizer reference does not track the code; see
+#         §12.6). Assertions encode the measured behavior.
 #
 # Fixture note: PWM1 uses 500 kHz/30% (400 PWM counts, 40 samples @ 20 MHz).
 # 400 kHz/30% (500 PWM counts) is mathematically exact but exhibits a DL16
@@ -209,12 +218,17 @@ pwm_ensure() {
         got="$(jget "$LOGS/$vtag.out" "summary.$ch.freq_hz_median" 2>/dev/null || echo missing)"
         printf '  fixture verify: pwm%s freq_hz_median=%s (want %s)\n' "$ch" "$got" "$want"
         if [ "$(num_eq "$got" "$want")" = "0" ]; then
+            if [ "$attempt" -gt 1 ]; then
+                printf '  WARN: pwm%s recovered on attempt %s (device PWM period-register anomaly; see DL16_PROTOCOL.md §12/§12.5/§12.6)\n' "$ch" "$attempt"
+            fi
             ok "pwm$ch fixture verified at ${freq} (freq error 0, attempt $attempt)"
             return 0
         fi
-        bad "pwm$ch not outputting configured frequency (attempt $attempt, got $got); rewriting"
+        printf '  WARN: pwm%s not outputting configured frequency (attempt %s, got %s); rewriting\n' \
+            "$ch" "$attempt" "$got"
         attempt=$((attempt + 1))
     done
+    bad "pwm$ch fixture unverifiable after 3 rewrites (last got $got)"
     return 1
 }
 
@@ -310,6 +324,11 @@ edge_check() {
     eqchk "edge intervals == period ±1 sample over whole record (exit 0)" "$RC" "0"
 }
 
+# edges_in <got> <lo> <hi> — 0 iff lo <= got <= hi (float-safe via awk).
+edges_in() {
+    awk -v g="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit (g >= lo && g <= hi) ? 0 : 1 }'
+}
+
 # ----------------------------------------------------- G3-1 : C1(a) 100 MHz --
 
 begin_case "G3-1" "stream 100 MHz, 3 ch (0-2), 100M samples ×3; PWM0 1M/50, PWM1 500k/30"
@@ -356,7 +375,7 @@ end_case
 # ------------------------------------------- G3-3 : C2 overflow injection --
 
 begin_case "G3-3" "C2 injection: oversubscribed stream (hidden entry) ×3 + host-stall run"
-printf '  note: 2026-12-03/04 firmware (MCU 1.9 / FPGA 2.22) delivers oversubscribed\n'
+printf '  note: 2026-12-03 firmware (MCU 1.9 / FPGA 2.22) delivers oversubscribed\n'
 printf '  stream injection LOSSLESSLY with exit 0 / overflow=false when atk-cli paces\n'
 printf '  the reads (the device throttles/stretches; see DL16_PROTOCOL.md §12.3).\n'
 printf '  The decisive order=6 payload[2]==1 overflow is reproduced by G3-4 below\n'
@@ -583,6 +602,98 @@ if no_sanitizer_report "g36-cap"; then
     ok "no sanitizer/SealGuard report on stderr"
 else
     bad "sanitizer/SealGuard/abort noise found on stderr"
+fi
+end_case
+
+# ----------------------- G3-7 : C7/V10 threshold boundaries + 0.1 V step --
+
+# assert_threshold_payload <tag> <expected-0x11-payload> — byte-1-centric wire check.
+assert_threshold_payload() {
+    local tag="$1" want="$2"
+    local p11
+    p11="$(grep -o '0x11 payload: .*' "$LOGS/$tag.err" 2>/dev/null | head -1)"
+    if printf '%s' "$p11" | grep -q "$want"; then
+        ok "0x11 payload matches threshold encoding: $want"
+    else
+        bad "0x11 payload unexpected: got '$p11', want substring '$want'"
+    fi
+}
+
+begin_case "G3-7" "C7/V10: threshold ±5.0 V boundaries + 0.1 V step accepted by firmware"
+pwm_ensure g37-pwm0 0 1M 50 1000000
+
+# (i) Stream, --threshold 5.0（边界）：byte1=0x32；本机实测：3.3 V PWM 仍然翻转
+# 1 MHz/50%（正阈值比较基准不随码值跟踪，§12.6；"恒低"预期被证伪）。
+run_cli g37-p50 capture --out "$OUT/g37_p50.bin" --mode stream --rate 20M \
+    --samples 2M --channels 0 --threshold 5.0 --trigger none --summary \
+    --device "$DEV" --log-level debug --json
+tag="g37-p50"
+json_line "$LOGS/$tag.out" config.threshold_v config.actual_threshold_v \
+    result.captured_samples result.overflow
+printf '  0x11 frame bytes (debug log): '
+grep -o '0x11 payload: .*' "$LOGS/$tag.err" | head -1
+eqchk "stream threshold +5.0: exit 0 (firmware accepts boundary byte 0x32)" "$RC" "0"
+assert_threshold_payload "$tag" '00 32 06 80 84 1e 00 00 00 00 00 00 00'
+E0="$(jget "$LOGS/$tag.out" summary.0.edges 2>/dev/null || echo missing)"
+F0="$(jget "$LOGS/$tag.out" summary.0.freq_hz_median 2>/dev/null || echo missing)"
+D0="$(jget "$LOGS/$tag.out" summary.0.duty_pct_median 2>/dev/null || echo missing)"
+# 窗口相位决定 edges 为 199999/200000/200001（2M 采样 @ 1 MHz 整周期计数，±1 边沿）。
+if edges_in "$E0" 199999 200001; then
+    ok "stream threshold +5.0: CH0 toggles (edges=$E0 in [199999..200001], measured §12.6)"
+else
+    bad "stream threshold +5.0: CH0 edges out of range: $E0"
+fi
+chk "stream threshold +5.0: CH0 freq == 1 MHz (got $F0)" "$(num_eq "$F0" 1000000)"
+chk "stream threshold +5.0: CH0 duty == 50% (got $D0)" "$(num_eq "$D0" 50)"
+
+# (ii) Stream, --threshold -5.0（边界）：byte1=0xB2；恒高（两电平均高于负基准）。
+run_cli g37-m50 capture --out "$OUT/g37_m50.bin" --mode stream --rate 20M \
+    --samples 2M --channels 0 --threshold -5.0 --trigger none --summary \
+    --device "$DEV" --log-level debug --json
+tag="g37-m50"
+json_line "$LOGS/$tag.out" config.actual_threshold_v result.captured_samples
+eqchk "stream threshold -5.0: exit 0 (firmware accepts boundary byte 0xB2)" "$RC" "0"
+assert_threshold_payload "$tag" '00 b2 06 80 84 1e 00 00 00 00 00 00 00'
+E0="$(jget "$LOGS/$tag.out" summary.0.edges 2>/dev/null || echo missing)"
+I0="$(jget "$LOGS/$tag.out" summary.0.idle_level 2>/dev/null || echo missing)"
+eqchk "stream threshold -5.0: constant high (edges == 0)" "$E0" "0"
+eqchk "stream threshold -5.0: idle_level == 1" "$I0" "1"
+
+# (iii) Stream, --threshold 1.1（0.1 V 非整步进）：byte1=0x0B；正常翻转 1 MHz/50%。
+run_cli g37-step capture --out "$OUT/g37_step.bin" --mode stream --rate 20M \
+    --samples 2M --channels 0 --threshold 1.1 --trigger none --summary \
+    --device "$DEV" --log-level debug --json
+tag="g37-step"
+json_line "$LOGS/$tag.out" config.actual_threshold_v result.captured_samples
+eqchk "stream threshold +1.1: exit 0 (0.1 V step accepted, byte 0x0B)" "$RC" "0"
+assert_threshold_payload "$tag" '00 0b 06 80 84 1e 00 00 00 00 00 00 00'
+E0="$(jget "$LOGS/$tag.out" summary.0.edges 2>/dev/null || echo missing)"
+F0="$(jget "$LOGS/$tag.out" summary.0.freq_hz_median 2>/dev/null || echo missing)"
+D0="$(jget "$LOGS/$tag.out" summary.0.duty_pct_median 2>/dev/null || echo missing)"
+if edges_in "$E0" 199999 200001; then
+    ok "stream threshold +1.1: CH0 toggles (edges=$E0 in [199999..200001])"
+else
+    bad "stream threshold +1.1: CH0 edges out of range: $E0"
+fi
+chk "stream threshold +1.1: CH0 freq == 1 MHz (got $F0)" "$(num_eq "$F0" 1000000)"
+chk "stream threshold +1.1: CH0 duty == 50% (got $D0)" "$(num_eq "$D0" 50)"
+
+# (iv) Buffer 模式边界复核（0x11 byte0 置 bit7 表示 Buffer，byte1 同为 0x32 / 0xB2）：固件同样接受。
+run_cli g37-bp50 capture --out "$OUT/g37_bp50.bin" --rate 20M --samples 2M --channels 0 \
+    --threshold 5.0 --trigger none --device "$DEV" --log-level debug --json
+tag="g37-bp50"
+eqchk "buffer threshold +5.0: exit 0" "$RC" "0"
+assert_threshold_payload "$tag" '80 32 06 80 84 1e 00 00 40 0d 03 00 00'
+run_cli g37-bm50 capture --out "$OUT/g37_bm50.bin" --rate 20M --samples 2M --channels 0 \
+    --threshold -5.0 --trigger none --device "$DEV" --log-level debug --json
+tag="g37-bm50"
+eqchk "buffer threshold -5.0: exit 0" "$RC" "0"
+assert_threshold_payload "$tag" '80 b2 06 80 84 1e 00 00 40 0d 03 00 00'
+if no_sanitizer_report "g37-p50" && no_sanitizer_report "g37-m50" \
+    && no_sanitizer_report "g37-step"; then
+    ok "no sanitizer/SealGuard report on stderr (threshold sweeps)"
+else
+    bad "sanitizer/SealGuard/abort noise found on stderr (threshold sweeps)"
 fi
 end_case
 

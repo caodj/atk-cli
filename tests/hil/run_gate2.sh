@@ -199,9 +199,61 @@ end_case() {
 }
 
 # pwm_set <tag> <ch> <freq> <duty> — enable a PWM channel, print actuals.
+# pwm_hz <freq-arg> — decimal Hz for suffix args like 100k / 1k / 10M.
+pwm_hz() {
+    local f="${1%[kKmMgG]}"
+    local s="${1#${f}}"
+    case "$s" in
+        k|K) printf '%s000\n' "$f" ;;
+        m|M) printf '%s000000\n' "$f" ;;
+        g|G) printf '%s000000000\n' "$f" ;;
+        *) printf '%s\n' "$f" ;;
+    esac
+}
+
+# pwm_set <tag> <ch> <freq> <duty> — enable a PWM channel and VERIFY the device
+# actually outputs the configured frequency via a quick 2M-sample stream probe;
+# rewrite (disable→enable) up to 3 times until verified. Motivation: the DL16
+# intermittently corrupts a PWM channel after repeated reconfiguration — high
+# register stays exact while the period register shortens (DL16_PROTOCOL.md
+# §12「PWM 一次性异常」; recurred 2026-12-03 during Gate 3 round 3, §12.5, and
+# again in run_gate2.sh HIL-03: 1 kHz → 1015.6 Hz with duty 50.78%). It
+# recovers on a fresh enable; verification keeps every frequency judgment
+# downstream of pwm_set (HIL-02/03/05/06/08/09) honest.
 pwm_set() {
-    run_cli "$1" pwm --ch "$2" --freq "$3" --duty "$4" --enable --device "$DEV" --json
-    json_line "$LOGS/$1.out" pwm.actual_freq_hz pwm.actual_duty_pct
+    local tag="$1" ch="$2" freq="$3" duty="$4"
+    local want
+    want="$(pwm_hz "$freq")"
+    local attempt=1 got vtag
+    while [ "$attempt" -le 3 ]; do
+        pwm_off "$tag-d" "$ch"
+        if [ "$RC" -ne 0 ]; then
+            bad "pwm$ch disable exit 0 (pre-enable hygiene)"
+        fi
+        run_cli "$tag" pwm --ch "$ch" --freq "$freq" --duty "$duty" --enable --device "$DEV" --json
+        json_line "$LOGS/$tag.out" pwm.actual_freq_hz pwm.actual_duty_pct
+        vtag="$tag-v$attempt"
+        run_cli "$vtag" capture --out "$OUT/$vtag.bin" --mode stream --rate 20M \
+            --samples 2M --channels "$ch" --summary --device "$DEV" --json
+        if [ "$RC" -ne 0 ]; then
+            bad "fixture probe capture exit 0 (pwm$ch attempt $attempt)"
+            return 1
+        fi
+        got="$(jget "$LOGS/$vtag.out" "summary.$ch.freq_hz_median" 2>/dev/null || echo missing)"
+        printf '  fixture verify: pwm%s freq_hz_median=%s (want %s)\n' "$ch" "$got" "$want"
+        if within_pct "$got" "$want" 0; then
+            if [ "$attempt" -gt 1 ]; then
+                printf '  WARN: pwm%s recovered on attempt %s (device PWM period-register anomaly; see DL16_PROTOCOL.md §12/§12.5)\n' "$ch" "$attempt"
+            fi
+            ok "pwm$ch fixture verified at ${freq} (freq error 0, attempt $attempt)"
+            return 0
+        fi
+        printf '  WARN: pwm%s not outputting configured frequency (attempt %s, got %s); rewriting\n' \
+            "$ch" "$attempt" "$got"
+        attempt=$((attempt + 1))
+    done
+    bad "pwm$ch fixture unverifiable after 3 rewrites (last got $got)"
+    return 1
 }
 
 # pwm_off <tag> <ch>

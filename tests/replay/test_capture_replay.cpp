@@ -425,6 +425,114 @@ void run_failure_case(const std::filesystem::path& sub_dir, const atk::capture::
     assert_cleanup_and_dir_clean(transport, sub_dir, true);
 }
 
+// 转发适配器：统计 cancel_all()/drain()/cancel 后 read() 次数，使 REQ-HAL-01 的
+// 清理序列（0x15 → 等 order=4 → cancel_all → 有界排空）在回放测试中可观测。
+class CountingTransport final : public atk::hal::Transport {
+public:
+    explicit CountingTransport(atk::hal::ReplayTransport& inner) noexcept : inner_(inner) {}
+
+    std::expected<void, atk::hal::HalError> open() noexcept override { return inner_.open(); }
+    std::expected<void, atk::hal::HalError> close() noexcept override { return inner_.close(); }
+
+    std::expected<void, atk::hal::HalError>
+    write(std::span<const std::uint8_t> data, std::uint32_t timeout_ms) noexcept override {
+        return inner_.write(data, timeout_ms);
+    }
+
+    std::expected<std::size_t, atk::hal::HalError>
+    read(std::span<std::uint8_t> buffer, std::uint32_t timeout_ms) noexcept override {
+        if (cancel_calls != 0U) {
+            ++reads_after_cancel;
+        }
+        return inner_.read(buffer, timeout_ms);
+    }
+
+    void cancel_all() noexcept override {
+        ++cancel_calls;
+        inner_.cancel_all();
+    }
+
+    std::expected<void, atk::hal::HalError>
+    drain(std::uint32_t read_timeout_ms, std::size_t max_reads) noexcept override {
+        ++drain_calls;
+        return inner_.drain(read_timeout_ms, max_reads);
+    }
+
+    [[nodiscard]] std::string_view device_usb_path() const noexcept override {
+        return inner_.device_usb_path();
+    }
+
+    [[nodiscard]] std::string_view last_error_detail() const noexcept override {
+        return inner_.last_error_detail();
+    }
+
+    std::size_t cancel_calls{0U};
+    std::size_t drain_calls{0U};
+    std::size_t reads_after_cancel{0U};
+
+private:
+    atk::hal::ReplayTransport& inner_;
+};
+
+// SPEC §9「超时与清理」：采集期 USB 错误路径（IN 读失败 -71）必须执行完整
+// ABORT_AND_FLUSH 清理序列（0x15 停止 → 等 order=4 → cancel_all → 有界排空、
+// 不发 0x87 0/0x18、无残留文件），且紧接的采集在全新回放传输上直接成功
+// （REQ-HAL-01/REQ-HAL-02 的离线等价；真机形态见 HIL-04/05/08 与 run_gate3.sh G3-4）。
+void test_usb_error_cleanup_and_recovery(const std::filesystem::path& work_dir) {
+    // 1. 注入 USB 错误并断言完整清理序列。
+    const std::filesystem::path sub_dir = work_dir / "fail_usb_io_cleanup";
+    std::filesystem::remove_all(sub_dir);
+    std::filesystem::create_directories(sub_dir);
+    const std::filesystem::path out_bin = sub_dir / "out.bin";
+    const auto req = make_base_buffer_req(out_bin);
+    std::vector<atk::hal::ReplayRecord> recs;
+    append_standard_handshake(recs);
+    append_config_out(recs, req);
+    push_in(recs, {}, -71);
+    append_stop_cleanup(recs);
+    atk::hal::VirtualClock clock{};
+    atk::hal::ReplayTransport inner{std::move(recs), clock};
+    CountingTransport transport{inner};
+    const auto res = atk::capture::run_capture(req, transport, clock);
+    atk::test::check(!res.has_value(), "USB error must fail the capture");
+    atk::test::check(res.error().code == atk::cli::ErrorCode::usb_io &&
+                         res.error().exit_code() == atk::cli::ExitCode::usb_io_error,
+                     "USB error maps to 5 / USB_IO");
+    atk::test::check(transport.cancel_calls == 1U,
+                     "abort path must cancel all in-flight transfers exactly once");
+    atk::test::check(transport.reads_after_cancel >= 1U,
+                     "abort path must run the bounded IN-endpoint drain after cancel_all");
+    atk::test::check(transport.reads_after_cancel <= 1000U,
+                     "cleanup drain must stay within the bounded read limit");
+    atk::test::check(inner.was_opened(), "transport must have been opened before the failure");
+    assert_cleanup_and_dir_clean(inner, sub_dir, true);
+
+    // 2. 紧接的采集在全新回放传输上成功（不插拔、不 reset —— REQ-HAL-02 离线等价）。
+    const std::filesystem::path fixture =
+        std::filesystem::path{ATK_REPLAY_FIXTURES_DIR} / "synth_buffer_no_trigger.frames";
+    auto records = atk::hal::load_frames_file(fixture.c_str());
+    atk::test::check(records.has_value(), "load synth_buffer_no_trigger.frames");
+    const std::filesystem::path sub_dir2 = work_dir / "after_usb_io_recovery";
+    std::filesystem::create_directories(sub_dir2);
+    const std::filesystem::path out_bin2 = sub_dir2 / "cap.bin";
+    atk::capture::CaptureRequest req2{};
+    req2.mode = atk::proto::CaptureMode::buffer;
+    req2.sample_rate_hz = 10'000'000ULL;
+    req2.samples = 200ULL;
+    req2.enabled_channel_mask = 0x0003U;
+    req2.threshold_uv = 1'600'000;
+    req2.immediate_trigger = true;
+    req2.pre_trigger_pct = 10U;
+    req2.rle_mode = atk::capture::RleMode::off;
+    req2.output_bin_path = out_bin2.native();
+    atk::hal::VirtualClock clock2{};
+    atk::hal::ReplayTransport transport2{std::move(*records), clock2};
+    const auto res2 = atk::capture::run_capture(req2, transport2, clock2);
+    atk::test::check(res2.has_value() && res2->captured_samples == 200ULL && !res2->overflow,
+                     "next capture after USB-error cleanup must succeed on a fresh transport");
+    assert_cleanup_and_dir_clean(transport2, sub_dir2, false);
+}
+
 void test_criterion5_buffer_failures(const std::filesystem::path& work_dir) {
     // 1. 触发超时 -> 4 / TRIGGER_TIMEOUT
     {
@@ -928,6 +1036,7 @@ int main() {
     test_criterion5_buffer_failures(work_dir);
     test_criterion5_stream_failures(work_dir);
     test_criterion5_signals_and_stream_total_timeout(work_dir);
+    test_usb_error_cleanup_and_recovery(work_dir);
     test_criterion6_readout_timeout(work_dir);
     test_prevalidation_never_opens_transport();
     test_handshake_failures();

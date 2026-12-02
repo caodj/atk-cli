@@ -365,7 +365,7 @@ payload 中的偏移均从 payload 首字节开始计数。
 | V7 | 关闭 USB 句柄、进程退出后，PWM 是否持续输出 | GUI 开 PWM0 后用 `kill -9` 强杀 GUI（避开 `windowClose()` 主动关 PWM），观察 PWM | S2 |
 | V8 | 设备序列号是否全部为 `ATK22` | 有第 2 台设备时用 `lsusb -v` | — |
 | V9 | PWM 时钟是否为 200 MHz | **已冻结**（§12 V9：100 kHz/30% 误差 0；§12.3：1 MHz=200、500 kHz=400 counts 整分频；§12.5：默认阈值采集误差 0） | Gate 2 |
-| V10 | 0.1 V 阈值步进与 ±5 V 的边界是否被固件接受 | 抓包看 `0x11` 字节 1；GUI 设 −5.0、5.0 | S3 |
+| V10 | 0.1 V 阈值步进与 ±5 V 的边界是否被固件接受 | **已冻结 2026-12-03**（Gate 3 真机，见 §12.6）：固件接受 ±5.0 边界字节（+5.0→`0x32`、−5.0→`0xB2`，Buffer/Stream 两模式均接受）与 0.1 V 步进（+1.1→`0x0B`、−0.3→`0x83`），采集完整交付数据。数据行为另记（§12.6）：负阈值按编码基准工作；正阈值 1.1..5.0 V 对 3.3 V 信号行为相同——正侧数字基准不随码值跟踪（朴素"恒低"模型被证伪），机制未定。抓包核对由 `atk-cli` `--log-level debug` 载荷回显 + 边界采集（G3-7）完成 | S3（由真机边界采集替代） |
 | V11 | `order=2` `payload[9..len-1]` 型号字符串的精确字节与 `\0` 填充 | **已冻结 2026-12-02**（Gate 2 真机，见 §12）：型号为 4 字节 `DL16`，无 `\0` 填充（order=2 长度 13）；最低上位机版本 `[7..8]` = 1108 | S1（由真机握手读取替代） |
 | V12 | Stream 模式下 `0x11` 帧字节 8–12（触发前深度 `pre`）是否为 `0` | **已冻结 2026-12-03**（Gate 3 真机实测，见 §12.3）：`atk-cli` Stream 模式下发的 `0x11` 字节 8–12 恒为 `00×5`，且流采集完整、逐采样无损，`pre = 0` 有效。抓包核对由 `--log-level debug` 回显的下发载荷完成 | S8（由真机 Stream 采集 + debug 载荷回显替代） |
 
@@ -525,7 +525,7 @@ build/debug/atk-cli capture --out /tmp/p1.bin --rate 20M --samples 1M \
 | 100 MHz × 16 ch + 主机 SIGSTOP 3 s | — | 1 | 恢复后继续流式补齐，退出 0、`overflow=false`、数据无损（墙钟 37.9 s） |
 | 100 MHz × 16 ch + 主机 SIGSTOP 30 s | — | 1 | atk-cli 自身 2 s 空窗守卫先触发：退出 5 `USB_IO`（"stream data gap exceeded 2 seconds"，主机侧判定，非设备 order=6） |
 
-**第一轮结论（部分被第二轮修正）**：产率超订阅与 3 s 主机停顿均不触发 `order=6 payload[2]==1`；30 s 停轮次因 atk-cli 自身守卫未观测到设备行为。atk-cli 的 `exit 5 STREAM_OVERFLOW`（order=6 路径）保持实现，由离线回放 fixture 覆盖（`tests/replay/test_capture_replay.cpp` 场景 5）。Buffer+RLE 的超带宽（order=3 flags.bit1 → 同样映射 STREAM_OVERFLOW）在仅有 2 路 PWM 激励下亦不可达（最大 RLE 写带宽约 160 MB/s，远低于硬件上限；16 通道全翻转移需外部激励源）。**第二轮在同一固件上用完全停读 ≥5 s 稳定复现了设备侧 order=6 超容上报（见 §12.4）**。
+**第一轮结论（已被第二轮修正，见 §12.4；本轮标注）**：~~产率超订阅与 3 s 主机停顿均不触发 `order=6 payload[2]==1`~~——就"产率超订阅 + 主机正常读取"而言成立，但 §12.4 证明**完全停读 IN 端点 ≥5 s 后恢复时会立即上报超容**，故"主机可达的任何产率/停顿组合下均不回 order=6"的推断不成立；30 s 停轮次因 atk-cli 自身守卫未观测到设备行为（后续由隐藏入口 `--stream-host-stall-ms` 与独立探针补齐）。atk-cli 的 `exit 5 STREAM_OVERFLOW`（order=6 路径）保持实现，由离线回放 fixture 覆盖（`tests/replay/test_capture_replay.cpp` 场景 5）。Buffer+RLE 的超带宽（order=3 flags.bit1 → 同样映射 STREAM_OVERFLOW）在仅有 2 路 PWM 激励下亦不可达（最大 RLE 写带宽约 160 MB/s，远低于硬件上限；16 通道全翻转移需外部激励源）。**第二轮在同一固件上用完全停读 ≥5 s 稳定复现了设备侧 order=6 超容上报（见 §12.4）**。
 
 **新发现（器件行为，影响 HIL 夹具选择）**：PWM 周期 ≥ 500 counts（如 400 kHz = 500 counts）时，20 MHz 采样下 CH 上每 20.32 ms（406,400 采样，Buffer 模式同样出现，100 MHz 采样无）出现 1 个采样宽度的孤立毛刺脉冲；周期 ≤ 400 counts（500 kHz=400、2 MHz=100、1 MHz=200）在 20/100 MHz 下干净。属器件采样路径行为而非 atk-cli 数据通路缺陷（Buffer/Stream 同现）。夹具因此改用 500 kHz/30%。
 
@@ -533,7 +533,7 @@ build/debug/atk-cli capture --out /tmp/p1.bin --rate 20M --samples 1M \
 - Stream 模式异步传输池按 REQ-HAL-03 落地为 32 × 16 KiB（此前恒为 16）；`begin_acquisition(transfer_count)` 由调用方按模式传入。
 - ASan 构建热路径修复：`convert_to_pc/device` 的逐字节 `subspan` 交织循环仅约 7.3 MB/s，16 ch @ 20 MHz 会超过 Stream 总超时（误报 `USB_IO` 超时）；改为 u16 直接索引后约 29 MB/s，与 release 构建一致，采集不再受主机处理速度限制。
 
-### 12.4 Gate 3 第二轮：C2 硬件溢出判定（2026-12-04，同一设备 MCU 1.9 / FPGA 2.22，端口 `1-2`）
+### 12.4 Gate 3 第二轮：C2 硬件溢出判定（2026-12-03，同一设备 MCU 1.9 / FPGA 2.22，端口 `1-2`）
 
 **工具**：新增独立探针 `tests/hil/hil_stream_overflow_probe`（不进 ctest；源码 `tests/hil/stream_overflow_probe.cpp`）——绕开 atk-cli 全部主机侧守卫（2 s 空窗守卫、Stream 总时长守卫），直接下发 `0x11`（byte0=0x00）→ 30 ms → `0x12`（立即采集），持续读 order=1 并按通道计数，可在收到首批数据后停读 IN 端点一段可配置时长（期间不调用 read()，传输池 32 × 16 KiB URB 用尽后设备被 NAK 完全反压），逐帧记录 order=4/5/6（前 128 帧含载荷字节，其余计数并报末帧载荷）。始终以 0x15 + 等应答 + cancel_all + 有界排束 + close 收尾（REQ-PROTO-07 白名单，无禁用码字面量）。
 
@@ -586,3 +586,27 @@ atk-cli capture --out /tmp/x.bin --mode stream --rate 100M --samples 500M \
 | `k_default_threshold_uv` | `1600000` | 本节 G3-6（默认阈值下 PWM0/PWM1 频率/占空比误差 0；§12.1 变体记录字节 1=`10`） |
 
 **PWM 异常第二次复发（器件行为，§12「PWM 一次性异常」补充）**：本轮连续两次完整脚本运行中，PWM0 在首轮 enable 后进入异常态：period 寄存器 200→192 counts（输出 ≈1.0417 MHz），**high 恰为设定值 100 counts**（占空比 52.08%）；异常贯穿 G3-1..G3-3 的 10 次采集与多次休眠/唤醒（100 MHz 采样下周期恒 96 采样 min==max、20 MHz 下均值恰 19.2 采样），采集数据本身无损（CH1 恒精确 200/40 采样）。随后的 PWM 重写（后续用例的 enable）恢复正常。同轮探针中 PWM1 曾一次完全无输出（CH1 恒 0），重新 enable 即恢复。与 §12 首次异常（100 kHz→114.9 kHz，high 精确、period 变短）同签名：**high 寄存器精确、period 寄存器变短**；触发条件未定位（直接重复 enable 与 disable→enable 均出现过，多次手工序列亦未复现），属器件/固件行为而非 atk-cli 数据通路缺陷。`run_gate3.sh` 因此新增 `pwm_ensure` 夹具自检：enable 后用 2M 采样 Stream 采集核对频率，不吻合则重写 PWM（最多 3 次）；加入后完整运行 6/6 通过。
+
+### 12.6 Gate 3 第四轮：V10 冻结——0.1 V 阈值步进与 ±5 V 边界（2026-12-03，MCU 1.9 / FPGA 2.22，端口 `1-2`）
+
+**判据**：第 11 节 V10——"0.1 V 阈值步进与 ±5 V 的边界是否被固件接受"。方法：夹具 PWM0→CH0（1 MHz/50%，3.3 V CMOS，低电平 ≈0 V / 高电平 ≈3.3 V），以 `capture --log-level debug` 回显待下发 `0x11` 载荷核对字节 1，检查退出码（order=4 隐式接受）与捕获数据电平行为。先手工探针定界（正阈值 1.1/2.0/2.5/3.0/3.3/3.6/4.0/4.5/5.0、负阈值 −0.3/−1.0/−5.0，均 20 MHz×2M 采样 Stream 采集），再固化到 `tests/hil/run_gate3.sh` G3-7（Stream +5.0/−5.0/+1.1 三组 + Buffer ±5.0 边界复核，debug/ASan 构建）。
+
+**接受性（冻结判据，全部满足）**：所有轮次退出 0、数据完整交付（`captured_samples=2000000`、`overflow=false`），`0x11` 字节 1 按编码生效：
+
+| 模式 | `--threshold` | `0x11` 字节 1 | 结果 |
+| :--- | :--- | :--: | :--- |
+| Stream | `5.0` | `32` | 接受（2 次复现一致） |
+| Stream | `-5.0` | `b2` | 接受 |
+| Stream | `1.1` | `0b` | 接受 |
+| Stream | `-0.3` | `83` | 接受 |
+| Buffer | `±5.0` | `32` / `b2` | 接受（byte0=0x80，其余同 Stream） |
+
+探针额外覆盖 +2.0（`14`）/+2.5（`19`）/+3.0（`1e`）/+3.3（`21`）/+3.6（`24`）/+4.0（`28`）/+4.5（`2d`）/−1.0（`8a`），全部接受。→ **V10 冻结**：固件接受 0.1 V 步进与 ±5.0 V 边界。
+
+**数据行为（器件比较器实测；判定以捕获电平为准）**：
+
+- **负阈值按编码基准工作**：−1.0/−5.0 → 恒高（`edges=0`、`idle_level=1`，两电平均高于负基准）；−0.3 → 边际翻转（duty 60%、边沿 +650，基准贴近本夹具信号低电平 ≈0 V）。
+- **正阈值 1.1..5.0 V 行为完全相同**：对 3.3 V PWM 全部翻转 1 MHz/50%（2M 采样窗口内 edges 199999..200001——窗口与 PWM 相位决定端部半周期计入与否，游程 min==max），与 +1.1 V 无差别——**"信号低于正基准 → 恒低"的朴素比较器模型被证伪**：正侧数字基准不随码值跟踪（+2.0..+5.0 占空比均恰 50%、无渐进偏移）。机制未定（前端钳位/偏置等），黑盒无法进一步区分，需官方上位机或原理图；仅在 100 MHz Stream/Buffer 单设备、3.3 V CMOS 夹具下实测。
+- **对 atk-cli 契约无影响**：CLI 按 REQ-PROTO-03 编码下发并回显 `actual_threshold_v`；本节仅记录器件行为边界。使用建议：阈值应设在被测信号高/低电平之间（对 3.3 V 目标 ≤3.3 V；负阈值亦有效）。
+
+**器件 PWM 异常第三次复发（同 §12/§12.5 签名：high 精确、period 变短）**：G3-7 一次中间运行中 PWM0 enable 后实测 1.0526 MHz（period 200→190 counts），disable→enable 重写后即恢复；同日 `run_gate2.sh`（release 构建）HIL-03 的 PWM1 同签名复发（1 kHz→1015.6 Hz、duty 50.78%，period 200→197 counts），重写后恢复。为此 `run_gate2.sh` 的 `pwm_set` 升级为与 `run_gate3.sh` 相同的夹具自检语义（enable 后 2M 采样 Stream 探针核对频率，不吻合则重写，最多 3 次；中间轮次记 WARN、3 次仍不吻合才 FAIL）。最终完整运行：`run_gate3.sh` 7/7、`run_gate2.sh` 9/9 通过（输出目录 `/var/tmp/atk-gate3-final`、`/var/tmp/atk-gate2-final`）。

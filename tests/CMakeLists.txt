@@ -98,6 +98,10 @@ add_test(NAME test_cli_process
             -DVERSION=${PROJECT_VERSION}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_process.cmake)
 
+# SPEC §9「协议真实性」可复现审计：src/proto 常量溯源、文档小节引用、禁用指令码扫描。
+add_test(NAME audit_proto_constants
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/audit_proto_constants.sh ${CMAKE_SOURCE_DIR})
+
 # ============================================================================
 # HIL 探针（真机实验用独立可执行目标，不注册 CTest）
 #

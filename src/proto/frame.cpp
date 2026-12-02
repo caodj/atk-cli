@@ -29,7 +29,8 @@ consteval std::array<std::uint32_t, 256U> make_crc32_table() noexcept {
     return table;
 }
 
-constexpr std::array<std::uint32_t, 256U> k_crc32_table = make_crc32_table();
+constexpr std::array<std::uint32_t, 256U> k_crc32_table =
+    make_crc32_table(); // DL16_PROTOCOL.md §2.3（与 0xEDB88320 码表逐项一致，初值 0）
 
 [[nodiscard]] std::uint8_t& byte_at(std::span<std::uint8_t> buf, std::size_t idx) noexcept {
     return buf.subspan(idx, 1U).front();

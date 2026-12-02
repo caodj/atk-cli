@@ -44,13 +44,13 @@ inline constexpr std::uint32_t k_crc32_init = 0x00000000U;       // DL16_PROTOCO
 inline constexpr std::uint32_t k_crc32_final_xor = 0xFFFFFFFFU;  // DL16_PROTOCOL.md §2.3
 
 // --- 0x12 条件半字节冻结值（DL16_PROTOCOL.md §7.3 / §12.1；bit3=使能、bit2=高、bit1=下降沿、bit0=上升沿）---
-inline constexpr std::uint8_t k_trigger_nibble_low = 0x8U;       // 低电平
-inline constexpr std::uint8_t k_trigger_nibble_rising = 0x9U;    // 上升沿
-inline constexpr std::uint8_t k_trigger_nibble_falling = 0xAU;   // 下降沿
-inline constexpr std::uint8_t k_trigger_nibble_either = 0xBU;    // 双沿（either，Master 2026-12-02 复测有效）
-inline constexpr std::uint8_t k_trigger_nibble_high = 0xCU;      // 高电平
-inline constexpr std::uint8_t k_trigger_nibble_dont_care = 0xFU; // 启用但无条件（恒真，直通回传）
-inline constexpr std::uint8_t k_trigger_nibble_disabled = 0x0U;  // 未启用（不采集、不回传）
+inline constexpr std::uint8_t k_trigger_nibble_low = 0x8U;       // 低电平（DL16_PROTOCOL.md §7.3 / §12.1 E06）
+inline constexpr std::uint8_t k_trigger_nibble_rising = 0x9U;    // 上升沿（§7.3 / §12.1 E03）
+inline constexpr std::uint8_t k_trigger_nibble_falling = 0xAU;   // 下降沿（§7.3 / §12.1 E04）
+inline constexpr std::uint8_t k_trigger_nibble_either = 0xBU;    // 双沿（§7.3 / §12.1 E33 Master 复测）
+inline constexpr std::uint8_t k_trigger_nibble_high = 0xCU;      // 高电平（§7.3 / §12.1 E05）
+inline constexpr std::uint8_t k_trigger_nibble_dont_care = 0xFU; // 启用但无条件（§7.3 / §12.1 E08、E29）
+inline constexpr std::uint8_t k_trigger_nibble_disabled = 0x0U;  // DL16_PROTOCOL.md §7.3 / §12.1（0x0=未启用，不采集不回传）
 
 // --- 允许使用的 MCU 指令码（DL16_PROTOCOL.md §4.1）---
 inline constexpr std::uint8_t k_mcu_op_version = 0x81U;          // DL16_PROTOCOL.md §4.1

@@ -11,9 +11,9 @@
 | 0 | 协议考古：`docs/DL16_PROTOCOL.md`、udev 规则、抓包规程 | 完成（抓包 fixture 待补） |
 | 1 | 离线实现与单测（proto / capture 状态机 / storage / analyze / cli） | 完成（仅离线实现与合成 fixture 回放；真机抓包 fixture 待补） |
 | 2 | DL16 真机 Buffer 模式 HIL | 完成（HIL-01..09 于 2026-12-02 第二轮全部通过，`tests/hil/run_gate2.sh`） |
-| 3 | Stream 模式与导出 | 进行中（离线 `export`（VCD / `.sr`）经 sigrok-cli 读回与协议解码测试验证；Stream 真机无损采集已通过（`tests/hil/run_gate3.sh`，2026-12-03）；真机硬件溢出与真实信号解码待后续固件/外部激励） |
+| 3 | Stream 模式与导出 | 完成（唯一挂起项：真实 UART/I2C/SPI 信号解码需外部激励源；其余全部通过——`tests/hil/run_gate3.sh` 7/7，2026-12-03，含 Stream 无损采集、真机溢出判定（退出 5 `STREAM_OVERFLOW`）、真实采集导出链逐边沿比对、默认阈值与 V10 阈值边界冻结） |
 
-当前已完成 Gate 1 离线实现：支持协议编解码、经 `capture --replay` 驱动的 Buffer/Stream 完整采集状态机与原子落盘、`stats` / `inspect` 分析、以及 Gate 3 的离线 `export`（VCD / sigrok `.sr`），各子命令均带 CLI 预校验、`--json` 输出与退出码契约。Gate 2 已接入 `hal/usb` 的 libusb 真机后端并于 2026-12-02 完成 HIL-01..09 真机回归（`tests/hil/run_gate2.sh`）；Gate 3 已完成 Stream 真机无损采集（`tests/hil/run_gate3.sh`，2026-12-03），真机溢出注入证实设备为端到端流控（见下文与 `docs/DL16_PROTOCOL.md` §12.3）；`tools/pcap2frames` 推迟至有真机抓包时实现。
+当前已完成 Gate 1 离线实现：支持协议编解码、经 `capture --replay` 驱动的 Buffer/Stream 完整采集状态机与原子落盘、`stats` / `inspect` 分析、以及 `export`（VCD / sigrok `.sr`），各子命令均带 CLI 预校验、`--json` 输出与退出码契约。Gate 2 已接入 `hal/usb` 的 libusb 真机后端并于 2026-12-02 完成 HIL-01..09 真机回归（`tests/hil/run_gate2.sh`；2026-12-03 复跑 9/9）。Gate 3 已完成：Stream 真机无损采集、真机硬件溢出判定（隐藏入口 `--stream-host-stall-ms` 完全停读 IN ≥5 s → 设备 order=6 超容上报 → 退出 5 `STREAM_OVERFLOW`，设备紧接恢复；超订阅注入 + 正常读取不触发溢出）、真实采集的 vcd/sr 导出链经 sigrok-cli 读回与 inspect 逐边沿 1:1 全等、默认阈值 1.6 V 与 V10（±5 V 边界 + 0.1 V 步进）真机冻结（`tests/hil/run_gate3.sh` 最终轮 7/7，2026-12-03；详见 `docs/DL16_PROTOCOL.md` §12.3–§12.6）。唯一挂起项：真实 UART/I2C/SPI 信号解码需外部激励源或目标板（离线合成波形解码已有 `tests/sigrok` 覆盖）；`tools/pcap2frames` 推迟至有真机抓包时实现。
 
 ## 文档
 
@@ -94,7 +94,7 @@ sigrok-cli -i capture.vcd -P spi:clk=D0:mosi=D1:miso=D2:cs=D3:cs_polarity=active
 
 - **用途**：跳过 SPEC §4.6 的 Stream `rate × channels ≤ 320e6` 校验（档位上限放开到普通版档位 11 = 250 MHz），用于 Gate 3 C2 硬件溢出注入与设备上限研究（`tests/hil/run_gate3.sh`）。
 - **风险**：超订阅下设备以节流/缓冲方式交付（交付机制的确切微架构未定，墙钟不可按 rate 换算），高于 GUI 认可上限的行为未经官方固件验收；**不得用于常规采集**。仅允许与 `--mode stream` 组合，Buffer 模式或 Plus 专有档位 12/13 下传入一律退出 2；不带该入口时全部校验行为与原契约完全一致。
-- 2026-12-03/04 实测（MCU 1.9 / FPGA 2.22）：该路径下设备交付无损数据、不回溢出帧；真正的溢出上报需完全停读 IN 端点 ≥5 s（见下一个隐藏入口）——详见 [`docs/DL16_PROTOCOL.md`](docs/DL16_PROTOCOL.md) §12.3/§12.4。
+- 2026-12-03 实测（MCU 1.9 / FPGA 2.22）：该路径下设备交付无损数据、不回溢出帧；真正的溢出上报需完全停读 IN 端点 ≥5 s（见下一个隐藏入口）——详见 [`docs/DL16_PROTOCOL.md`](docs/DL16_PROTOCOL.md) §12.3/§12.4。
 
 ### 隐藏入口：Stream 主机停读注入（研究 / HIL 专用）
 
@@ -108,7 +108,7 @@ sigrok-cli -i capture.vcd -P spi:clk=D0:mosi=D1:miso=D2:cs=D3:cs_polarity=active
 
 - **用途**：收到首批 order=1 数据后停读 IN 端点指定毫秒并重置 2 s 空窗计时，复现设备侧 `order=6 payload[2]==1`（上游“采集的数据超出硬件容量上限”）→ atk-cli 退出 5 `STREAM_OVERFLOW`（Gate 3 C2 真机判据，`tests/hil/run_gate3.sh` G3-4）。
 - **风险**：实测 MCU 1.9 / FPGA 2.22 对完全停读 ≥5 s 在恢复后立即上报超容并丢弃缓冲数据（本次采集失败退出）；停读 3 s 无损。该行为未经官方固件验收，**不得用于常规采集**。仅允许与 `--mode stream` 组合，Buffer 模式下传入退出 2；不带该入口时全部守卫与校验行为与原契约完全一致。
-- 2026-12-04 实测：`--stream-host-stall-ms 10000` 3/3 次退出 5 `STREAM_OVERFLOW`、无输出残留，每次紧接的正常采集退出 0、无损——详见 [`docs/DL16_PROTOCOL.md`](docs/DL16_PROTOCOL.md) §12.4。
+- 2026-12-03 实测：`--stream-host-stall-ms 10000` 3/3 次退出 5 `STREAM_OVERFLOW`、无输出残留，每次紧接的正常采集退出 0、无损——详见 [`docs/DL16_PROTOCOL.md`](docs/DL16_PROTOCOL.md) §12.4。
 
 ## 设备访问（Linux）
 

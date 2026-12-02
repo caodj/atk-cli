@@ -179,8 +179,9 @@ std::expected<EncodedThreshold, ProtoError> encode_threshold(std::int64_t thresh
     // 统一采用“远离 0 精确十进制取整”（SPEC REQ-PROTO-03）
     const std::uint64_t abs_uv = (threshold_uv < 0) ? static_cast<std::uint64_t>(-threshold_uv)
                                                     : static_cast<std::uint64_t>(threshold_uv);
+    // 派生量：非协议新值，出处随 k_threshold_step_uv（DL16_PROTOCOL.md §7.1，0.1 V 步进）。
     constexpr auto k_step_u64 = static_cast<std::uint64_t>(k_threshold_step_uv);
-    constexpr std::uint64_t k_half_step_u64 = k_step_u64 / 2ULL;
+    constexpr std::uint64_t k_half_step_u64 = k_step_u64 / 2ULL; // 远离 0 取整的 +0.5 步（§7.1）
     const auto magnitude = static_cast<std::uint8_t>((abs_uv + k_half_step_u64) / k_step_u64);
     const bool is_negative = (threshold_uv < 0) && (magnitude > 0U);
     const auto wire_byte =
@@ -340,6 +341,7 @@ encode_pwm_enable(std::uint8_t channel, std::uint64_t freq_hz,
     const auto period = static_cast<std::uint32_t>(period_u64);
 
     // high = round_half_away_from_zero(period * duty_micro_pct / (100 * 10^6))
+    // 派生量：分母 100 × 10^6（high = round(period × duty / 100)，DL16_PROTOCOL.md §9）。
     constexpr std::uint64_t k_duty_den =
         100ULL * static_cast<std::uint64_t>(k_decimal_micro_scale);
     const std::uint64_t high_num = period_u64 * static_cast<std::uint64_t>(duty_micro_pct);
