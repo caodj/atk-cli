@@ -129,7 +129,7 @@ struct ProbeRunState {
     }
 }
 
-// --- 输出助手（禁 iostream，使用 std::fwrite / std::fputs）---
+// --- 输出助手（不使用标准流库，使用 std::fwrite / std::fputs）---
 template <typename Integer>
 [[nodiscard]] std::size_t format_number(std::span<char> out, Integer value) noexcept {
     // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
