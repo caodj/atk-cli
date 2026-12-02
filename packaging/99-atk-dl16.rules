@@ -1,0 +1,11 @@
+# udev rule for ALIENTEK ATK-DL16 logic analyzer (atk-cli)
+# VID/PID source: reference/atk-logic pv/static/util.h:L25-L26 (see docs/DL16_PROTOCOL.md §1)
+# Install:
+#   sudo install -m 0644 packaging/99-atk-dl16.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+# Then replug the device and verify with: lsusb -d 1a86:ffcc
+# uaccess grants access to the user logged in on the local seat (systemd-logind).
+# For headless/SSH/CI use, add a group rule locally, e.g.:
+#   ..., GROUP="<your-group>", MODE="0660"
+# (no group is assumed here: distributions differ, e.g. Arch has no 'plugdev').
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="ffcc", TAG+="uaccess"

@@ -1,0 +1,355 @@
+# ATK-DL16 USB 协议真值表
+
+| 项 | 内容 |
+| :--- | :--- |
+| 文档编号 | `PROTO-ATK-DL16-001`，Gate 0 交付物（`docs/SPEC.md` 第 4 节与 Gate 0） |
+| 上游基线 | `reference/atk-logic`，commit `0dff562`（"update 2024.5.13"），`ATK-Logic.pro:L13` 中 `APP_VERSION_NUM=1066` |
+| 引用格式 | `路径:L起-L止`，路径相对 `reference/atk-logic/`；`DESC` 表示 2026-12-02 在本机用 `lsusb -v` 读到的实际描述符 |
+| 状态标记 | `[SRC]`：源码可以直接确定；`[DESC]`：描述符实测确认；`[HIL-VERIFY]`：源码无法确定，必须抓包或真机冻结；`[CLI]`：atk-cli 自己的决定，上游没有对应 |
+
+凡是与 `docs/SPEC.md` 第 4 节不一致的地方，以本文为准。差异汇总在第 10 节。
+
+---
+
+## 1. USB 设备
+
+| 项 | 值 | 状态 | 依据 |
+| :--- | :--- | :--- | :--- |
+| VID | `0x1A86`（QinHeng / WCH 通用厂商号） | `[SRC][DESC]` | `pv/static/util.h:L26` |
+| PID | `0xFFCC` | `[SRC][DESC]` | `pv/static/util.h:L25` |
+| 字符串描述符 | iManufacturer=`ATK`，iProduct=`ATK-Logic-Analyzer`，iSerial=`ATK22` | `[DESC]` | — |
+| 速率 | High-Speed 480 Mbps，`bcdUSB 2.00`，`bcdDevice 2.00` | `[DESC]` | — |
+| 配置 / 接口 | 1 个接口，`bInterfaceNumber 0`，Class `0xFF`（Vendor） | `[SRC][DESC]` | `pv/usb/usb_base.cpp:L66-L67` |
+| 内核驱动 | 打开设备后调用 `libusb_set_auto_detach_kernel_driver(h, 1)` | `[SRC]` | `pv/usb/usb_base.cpp:L66` |
+| OUT 端点 | `0x02`，Bulk，wMaxPacketSize 512 | `[SRC][DESC]` | `pv/usb/usb_control.cpp:L4` |
+| IN 端点 | `0x81`，Bulk，wMaxPacketSize 512 | `[SRC][DESC]` | `pv/usb/usb_control.cpp:L5` |
+
+**设备识别规则 `[CLI]`**：先按 VID/PID 过滤，然后必须走完第 5 节的握手，并以 MCU 应答 `buf[3]==0x61` 且 FPGA 信息应答中的名称字段为准确认型号。iSerial 很可能是所有设备共用的固定字符串（只有一台样本，`[HIL-VERIFY]`），不得用来区分设备。
+
+---
+
+## 2. 链路层：两种下行格式
+
+DL16 内部有 MCU 和 FPGA 两个下行接收方，共用同一个 OUT 端点 `0x02`，但帧格式不同。
+
+### 2.1 MCU 原始帧（`SendToMCU`）`[SRC]`
+- 长度固定 **512 字节**，**不加 CRC，也不做交织**：`pv/usb/usb_control.cpp:L476-L498`。
+- 格式为 `0x0A | op | args… | 不关心的字节…`。上游的 `quint8 buf[512]` 没有初始化，后部是栈上的随机残留（`L436`、`L624` 等处）。**`[CLI]` 后部必须全部填 0。**
+- 提交超时 100 ms：`pv/usb/usb_control.cpp:L490`。
+
+### 2.2 FPGA 指令帧（`Write(code, data)`）`[SRC]`
+组帧分 3 步：
+
+1. 内层（`pv/usb/usb_control.cpp:L451-L458`）：`inner = code | (payload_len + 1) | payload`。第 2 字节是 `u8`，所以 `payload_len ≤ 254`。
+2. 外层（`pv/usb/usb_control.cpp:L121-L137`）：
+   ```
+   00 00 00 00 00 00 00 00 | 0A | inner… | 0B | CRC32(inner) 4 字节小端
+   ```
+3. 传输层（`pv/usb/usb_control.cpp:L506-L551`）：外层帧补 0 到 2048 的整数倍，经 `convert_to_device`（2.4 节）交织后，作为一次 Bulk OUT 提交，超时 100 ms（`L526`）。
+
+### 2.3 CRC32 `[SRC]`
+- 算法：查表法，`crc = table[(crc ^ b) & 0xFF] ^ (crc >> 8)`，**初值 0**，结果异或 `0xFFFFFFFF`（`pv/static/util.cpp:L170-L181`）。
+- 码表（`pv/static/util.cpp:L135`）已用脚本逐项比对，与标准反射多项式 `0xEDB88320` 的码表完全一致。
+- 注意：标准 CRC-32（zlib）的初值是 `0xFFFFFFFF`，这里是 0，所以**不能**直接调用 zlib 的 `crc32()`。
+- 长度 < 1 时返回 `0xFFFFFFFF`（`L172-L173`），实际组帧时不会出现这种情况。
+
+**测试向量**（交织前的外层帧，由上游码表与算法计算得出，Gate 1 单测必须逐字节复现）：
+
+| 帧 | CRC | 外层帧（hex） |
+| :--- | :--- | :--- |
+| `0x10` 读设备信息 | `0xC23ADD38` | `00×8 0a 10 01 0b 38 dd 3a c2` |
+| `0x15` 停止 | `0xBF4D297D` | `00×8 0a 15 01 0b 7d 29 4d bf` |
+| `0x18` 退出 | `0x0AE35730` | `00×8 0a 18 01 0b 30 57 e3 0a` |
+| `0x17` PWM0 开 100 kHz / 30% | `0x1A2C53FD` | `00×8 0a 17 0a 11 d0 07 00 00 58 02 00 00 0b fd 53 2c 1a` |
+| `0x17` PWM0 关 | `0xC91738EC` | `00×8 0a 17 02 10 0b ec 38 17 c9` |
+| `0x11` HIL-02 参数（Buffer，阈值 1.7 V，20 MHz，深度 1 000 000，触发前 100 000） | `0x18B682D4` | `00×8 0a 11 0e 80 11 06 40 42 0f 00 00 a0 86 01 00 00 0b d4 82 b6 18` |
+| `0x12` HIL-02 触发（CH0 上升沿，等待触发） | `0xD4D25002` | `00×8 0a 12 0a 90 00 00 00 00 00 00 00 00 0b 02 50 d2 d4` |
+
+### 2.4 2048 字节交织 `[SRC]`
+每 2048 字节为一块，把块看作 1024 个 `u16`（主机字节序，x86/arm64 上即小端）：
+
+- `convert_to_device`（`pv/usb/usb_base.cpp:L119-L140`）：`dst_u16[q*256 + j] = src_u16[4*j + q]`，其中 `q∈0..3`、`j∈0..255`。也就是把"每 4 个 u16 一组"拆成 4 个 512 字节的平面。
+- `convert_to_pc`（`pv/usb/usb_base.cpp:L96-L117`）：上面的逆变换。
+- 两者互为逆运算（SPEC `REQ-PROTO-06`）。长度必须是 2048 的整数倍。上行时不足 2048 的尾部直接丢弃（`pv/usb/usb_control.cpp:L163-L164`、`L324-L326`）。
+
+---
+
+## 3. 链路层：上行帧
+
+### 3.1 读取方式 `[SRC]`
+- 采集期间：异步 Bulk IN 传输池，每个传输 16 384 字节，池上限 40 个（`pv/usb/usb_base.h:L20-L22`），每次读取超时 1200 ms（`pv/thread/thread_read.cpp:L31`）。Buffer 模式下的实际并发数为 `min(16, ceil(depth×nch/ceil(sec)/250e6×40))`（`pv/thread/thread_work.cpp:L89-L96`）。
+- 同步读（握手、排空）：`libusb_bulk_transfer` 读 512 字节（默认值，`pv/usb/usb_control.h:L67`）或 2048 字节，超时 50 ms（`pv/usb/usb_control.cpp:L306-L333`）。
+- **只有** 512 字节以内的短包（MCU 应答）不做反交织；≥ 2048 字节的数据先截断到 2048 的整数倍，再调用 `convert_to_pc`（`pv/usb/usb_control.cpp:L324-L331`）。
+
+### 3.2 帧格式 `[SRC]`
+```
+0A | order(1..6) | len(u16 LE) | payload[len] | 00 | 0B
+```
+总长 `len + 6` 字节（`pv/data/analysis.cpp:L3-L34`）。上游解析器的行为如下，CLI 必须复刻：
+
+- 帧头判定：`byte==0x0A` 且下一字节在 `1..6` 之间（`L3-L11`）。
+- 帧尾判定：`p[len+4]==0x00 && p[len+5]==0x0B`，且帧尾必须落在剩余数据之内（`L13-L21`）。
+- 长度判定：`0 < len < 剩余字节数 − 1`（`L23-L34`）。
+- 判定失败时只前进 1 字节，然后重新搜索帧头（`L70-L71`），即**自同步**：payload 中出现的伪 `0x0A` 会被下一次帧尾校验过滤掉。
+- 解析不完的尾部残片保留下来，与下一次 USB 读取的数据拼接后再解析（`pv/data/analysis.cpp:L77-L94`；`pv/thread/thread_work.cpp:L135-L154`、`L384`）。
+
+`[CLI]` 加固要求（SPEC `REQ-PROTO-05`）：残片缓冲容量固定为单次传输的大小；残片超过容量即判为 `CORRUPT` 流，返回 `USB_IO`。
+
+### 3.3 上行 order 一览 `[SRC]`
+payload 中的偏移均从 payload 首字节开始计数。
+
+| order | 名称 | payload 布局 | 依据 |
+| :---: | :--- | :--- | :--- |
+| 1 | 通道数据 | `[0]` 通道号（u8，上游注释说"占 2 字节"，但只读取 `[0]`）、`[1]` 未用、`[2..]` 数据（第 6 节） | `pv/thread/thread_work.cpp:L159`、`L162-L228` |
+| 2 | 设备信息 | 见 5.2 | `pv/thread/connect.cpp:L117-L144` |
+| 3 | 触发偏移 / 裁剪 | 见 7.2 | `pv/thread/thread_work.cpp:L230-L315` |
+| 4 | 应答 | `[2]` 被应答的指令码；对 `0x12` 的应答，`[3]==3` 表示参数合法 | `pv/thread/thread_work.cpp:L316-L330` |
+| 5 | 进度 | `[2..6]` 40 位小端计数（Buffer 模式下是已采集的采样数） | `pv/thread/thread_work.cpp:L347-L380` |
+| 6 | 传输完成 | Stream 模式下 `[2]==1` 表示超容量；Buffer 模式下 payload 不使用 | `pv/thread/thread_work.cpp:L331-L346` |
+
+注意：order 3–6 的有效字段也从 `[2]` 开始，`[0..1]` 的含义不明（推测同为通道号或保留位）。`[HIL-VERIFY]` 用抓包确认 `[0..1]` 的取值。
+
+---
+
+## 4. 指令表
+
+### 4.1 MCU 指令（512 字节原始帧）
+| op | 含义 | 参数 | atk-cli | 依据 |
+| :---: | :--- | :--- | :--- | :--- |
+| `0x80` | 进入 Bootloader | `BOOTLOADER_ENTER_KEY` | **禁止** | `pv/usb/usb_control.cpp:L630-L637` |
+| `0x81` | 读 MCU 版本 | — | 使用 | `pv/usb/usb_control.cpp:L622-L628` |
+| `0x82` / `0x83` | MCU 升级进入 / 数据 | key / 数据块 | **禁止** | `pv/usb/usb_control.cpp:L639-L670` |
+| `0x84` | 重启 MCU | — | **禁止** | `pv/usb/usb_control.cpp:L672-L678` |
+| `0x85` / `0x86` | FPGA 升级进入 / 数据 | key / 数据块 | **禁止** | `pv/usb/usb_control.cpp:L639-L670` |
+| `0x87` | 置复位态 | `[2]` 为 `1` 表示唤醒 FPGA，`0` 表示休眠 | 使用（见 8.3） | `pv/usb/usb_control.cpp:L434-L441` |
+| `0x88` | 读复位态 | — | 不使用（上游也没有调用方） | `pv/usb/usb_control.cpp:L443-L449` |
+
+### 4.2 FPGA 指令（2.2 节组帧）
+| code | 含义 | payload | 依据 |
+| :---: | :--- | :--- | :--- |
+| `0x10` | 读设备信息，触发 order 2 | 空 | `pv/usb/usb_control.cpp:L618-L620` |
+| `0x11` | 采集参数 | 13 字节，见 7.1 | `pv/usb/usb_control.cpp:L680-L682` |
+| `0x12` | 简单触发并启动采集，触发 order 4 | 9 字节，见 7.3 | `pv/usb/usb_control.cpp:L684-L686` |
+| `0x15` | 停止，触发 order 4 `[2]=0x15` | 空 | `pv/usb/usb_control.cpp:L706-L708`；`pv/thread/thread_work.cpp:L322-L323` |
+| `0x17` | PWM | 见第 9 节 | `pv/usb/usb_control.cpp:L688-L704` |
+| `0x18` | 退出 | 空（上游没有调用方） | `pv/usb/usb_control.cpp:L710-L713` |
+
+---
+
+## 5. 握手与识别
+
+### 5.1 MCU 版本 `0x81` `[SRC]`
+应答是 512 字节以内的原始短包（不做反交织），`pv/thread/connect.cpp:L69-L102`：
+
+| 字节 | 含义 |
+| :---: | :--- |
+| 0–2 | 固定为 `0A 81 01` |
+| 3 | `0x61` 表示正常 APP；`0x62` 表示设备处于升级 / Bootloader 态（上游随即进入升级流程，`L93-L101`） |
+| 4, 5 | MCU 版本 = `[4]×10 + [5]` |
+| 6 | 硬件版本 `deviceVersion` |
+| 7 | 未使用 `[HIL-VERIFY]` |
+| 8 | `level`：`1` 表示 Plus，`0` 表示普通版 |
+
+`[CLI]` 遇到 `[3]==0x62`，或者遇到上游"连续收到 `buf[0]>200 && buf[511]>200` 的包就自动进入 Bootloader"的情形（`pv/thread/connect.cpp:L44-L55`），**一律**返回 `NO_DEVICE`，`hint` 写"设备处于固件升级态，请使用官方上位机恢复"。不得发送任何升级类指令。
+
+### 5.2 FPGA 信息 `0x10` 到 order 2 `[SRC]`
+`pv/thread/connect.cpp:L111-L144`：
+
+| payload 偏移 | 含义 |
+| :---: | :--- |
+| 2 | FPGA 状态，`1` 表示正常，其他值表示"FPGA 状态异常" |
+| 3 | USB 速率：`2` 表示 2.0，`3` 表示 3.0 |
+| 4 | 未使用 `[HIL-VERIFY]` |
+| 5, 6 | FPGA 版本 = `[5]×100 + [6]`，上游要求 ≥ 115（`ATK-Logic.pro:L15`） |
+| 7, 8 | 要求的最低上位机版本 = `[7]×100 + [8]`，上游 APP 版本为 1066（`ATK-Logic.pro:L13`） |
+| 9..len−1 | 型号名称，本地 8 位编码字符串 |
+
+`[CLI]` 版本门限：FPGA 版本 < 115 时返回 `NO_DEVICE` 并提示升级固件；`[7..8]` 只记录在 `list` 中，不拦截，因为 atk-cli 不是官方上位机，版本号体系不同。
+
+### 5.3 上游连接时序 `[SRC]`
+`pv/thread/connect.cpp:L36-L183`，CLI 的 `open` 流程按此精简：
+
+1. 等 300 ms（`L38`）。
+2. `0x81`，然后循环同步读，排空 MCU 缓存（最多约 1100 次，`L41-L65`）。
+3. 再发 `0x81`，读应答并解析（5.1）。如果是 `0x61`：发 `0x87 0`，再发 `0x87 1`，然后最多排空 2000 次（`L77-L90`）。
+4. `0x10`，同步读 2048 字节，解析 order 2（5.2）。
+5. 第 2–4 步失败时，每隔 300 ms 重试，最多 5 次（`L28`、`L156-L160`）。
+6. 成功后：关闭两路 PWM（`0x17 [0x20]`，再发 `0x17 [0x10]`），等 30 ms，发 `0x87 0` 让 FPGA 休眠，再同步读一次（`L171-L182`）。
+
+`[CLI]` 偏离上游的地方：第 6 步**不关 PWM，也不让 FPGA 休眠**（理由见 8.3）。
+
+---
+
+## 6. 通道数据（order 1）
+
+- 位序 `[SRC]`：每个通道单独成流，每字节 8 个采样，**LSB 在先**，即第 `n` 个采样 = `byte[n>>3] >> (n&7) & 1`（`pv/data/segment.cpp:L214-L231`）。上游 RLE 裁剪时把数据当作小端 `u64` 右移（`pv/thread/thread_work.cpp:L507-L516`），与此一致。
+- 拼接方式 `[SRC]`：同一通道的各帧按到达顺序追加，位置单位是字节（`pv/thread/thread_work.cpp:L200`、`L215`）。各通道的帧交错到达，彼此独立。
+- RLE `[SRC]`：开启时，`payload[2..]` 是 `(count:u8, value:u8)` 字节对，展开成 `count` 个 `value` 字节（`pv/thread/thread_work.cpp:L172-L182`）。
+  - `count==0` 时等价于什么也不写（上游 `memset` 长度为 0）。
+  - 奇数长度时，最后一对越界读 1 字节，这是上游的缺陷。
+  - 上游单帧展开缓冲为 512 KiB（`L107`），没有做越界检查，这也是上游的缺陷。
+- `[CLI]`：按 SPEC `REQ-PROTO-04` 做严格校验，奇数长度判为畸形输入，`count==0` 允许但不产出数据。
+
+---
+
+## 7. 采集配置与触发
+
+### 7.1 参数帧 `0x11`（13 字节）`[SRC]`
+`pv/controller/session_controller.cpp:L222-L265`
+
+| 字节 | 字段 | 编码 | 依据 |
+| :---: | :--- | :--- | :--- |
+| 0 | 模式 | `bit7` 表示 Buffer（为 0 时是 Stream），`bit6` 表示 RLE；`bit5` 时钟下降沿、`bit4..3` 滤波，上游都已注释掉，固定为 0 | `L226-L244` |
+| 1 | 阈值 | `bit7` 为符号位（V<0 时置 1），`bit6..0 = |qRound(V×10)|` | `L247-L251` |
+| 2 | 采样率码 | `selectHzIndex + 1`，即 7.4 节的序号 + 1 | `L253` |
+| 3–7 | 每通道深度 `depth` | u40 小端，= `setHz / 1000 × setTime_ms` | `L258-L260`；`pv/static/util.cpp:L183-L190` |
+| 8–12 | 触发前深度 `pre` | u40 小端，= `(u64)(depth/100 × pct)`，其中 `depth/100` 是整数除法 | `L262-L264` |
+
+阈值取整 `[SRC]`：上游的 Qt 版本不确定（`ATK-Logic.pro` 中没有锁定）。正半轴 `qRound(x) = floor(x+0.5)`，例如 1.65 V 编码为 17，0.25 V 编码为 3。负半轴遇到 .5 时，Qt5 向 +∞ 取整，Qt6 远离 0 取整，两者不同。`[CLI]` 统一采用"远离 0 取整"，并回显 `actual_threshold_v`。范围 −5.0 到 5.0 V（`qml/session/Session.qml:L110-L111`；`qml/session/content/SetContent.qml:L681-L682`）。
+
+### 7.2 触发偏移帧（order 3）`[SRC]`
+`pv/thread/thread_work.cpp:L230-L315`，每次采集只允许收到 1 次，重复收到即报错（`L232-L235`）。
+
+| payload 偏移 | 字段 |
+| :--- | :--- |
+| 2–6 | `trig_off`，u40 小端 |
+| 7 起，每通道 5 字节 × 16 通道 | `bytes[ch]`，u40 小端，表示该通道已写入设备缓存的字节数（只有 Buffer 模式有这部分） |
+| 其后 1 字节（仅 Buffer + RLE） | `bit0` 超容量，`bit1` 超带宽 |
+
+裁剪规则（Buffer 模式）：
+- 如果 `bytes[ch] ≠ 0` 且 `bytes[ch]×8 > depth`，则 `skip_bits[ch] = bytes[ch]×8 − pre − trig_off`；否则为 0（`L265-L268`）。
+- 超容量时（`L284-L300`）：设 `min` 为已启用通道中最小的非 0 `bytes`，则 `skip_bits[ch] = (bytes[ch] − min) × 8`，并结束采集。
+- 超带宽时：直接结束采集（`L301-L305`）。
+- 裁剪的执行：先按整字节丢弃（`L184-L198`），剩余不足 8 位的部分在采集结束后整体移位（`L502-L538`）。
+- 落盘后，触发点位于序号 `pre` 处（`L544-L545`）。
+
+### 7.3 触发帧 `0x12`（9 字节）`[SRC]`
+`pv/controller/session_controller.cpp:L274-L322`
+
+- 字节 `k`（`k=0..7`）编码通道 `2k`（高半字节）和 `2k+1`（低半字节）。
+- 半字节的 4 位从高到低依次为 `[enable, high, falling, rising]`，即高半字节 `0x80/0x40/0x20/0x10`，低半字节 `0x08/0x04/0x02/0x01`。
+- 通道启用时，条件按下表编码（枚举定义见 `pv/controller/session_controller.h:L13`）：
+
+| 条件 | 3 位编码 `high,falling,rising` | 上游枚举 |
+| :--- | :---: | :--- |
+| 低电平 | `000` | `LowLevel` |
+| 上升沿 | `001` | `RisingEdge` |
+| 下降沿 | `010` | `FallingEdge` |
+| 双沿 | `011` | `DoubleEdge` |
+| 高电平 | `100` | `HighLevel` |
+| 不关心 | `111` | `Null`（default 分支） |
+
+- 未启用的通道：整个半字节为 `0000`。
+- 字节 8：`1` 表示立即采集（忽略所有条件），`0` 表示等待触发。
+- GUI 对每个通道是单选，但**不限制**多个通道同时设置边沿条件（`qml/session/channel/ChannelSideBar.qml:L349-L355`）。
+- `[HIL-VERIFY]` 多个条件之间是 AND 还是 OR；多个通道同时设置边沿条件时的语义。冻结前采用 SPEC 4.5 的保守规则。
+
+### 7.4 采样率码表 `[SRC]`
+| 序号 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
+| :--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Hz | 1M | 2M | 4M | 5M | 10M | 20M | 25M | 40M | 50M | 100M | 200M | 250M | 500M | 1G |
+| 下发码 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 |
+
+依据：静态模型 `qml/session/content/SetContent.qml:L600-L613`；动态构建 `L1224-L1262`。动态列表按升序追加，被过滤掉的只会是尾部的档位，所以 `currentIndex` 和上表的序号始终对应。上游对序号的合法性检查范围是 `0..13`（`qml/session/Session.qml:L108-L109`）。
+
+可用性：
+- 普通版 Buffer 模式：0–11。
+- Plus 版 Buffer 模式：0–12，通道数 ≤ 8 时还可用 13。
+- Stream 模式：0–9，且要求 `Hz × 通道数 ≤ 320e6`（`L1225-L1227`、`L1238-L1239`、`L1253-L1261`）。
+
+### 7.5 深度上限 `[SRC]`
+`qml/session/content/SetContent.qml:L1270-L1289`
+- Buffer 模式不开 RLE：普通版 `depth × 通道数 ≤ 1e9`，Plus 版 ≤ 3.5e9。
+- 开 RLE 时上限再放大 10 倍。
+- GUI 只在所选时长超过不开 RLE 的上限时才把 RLE 打开（`rle:true`，`L588`、`L1289`）。
+
+### 7.6 Buffer 采集时序 `[SRC]`
+`pv/data/session.cpp:L108-L153`；`pv/thread/thread_work.cpp:L65-L560`
+
+1. `0x87 1`，然后同步读一次（`fpgaActive`，`pv/data/session.cpp:L411-L421`）。
+2. 循环同步读，排空缓存（`L118-L119`）。
+3. `0x11` 参数帧，**等待 30 ms**（`L123`）。
+4. `0x12` 触发帧。
+5. 启动异步读：
+   - 收到 order 4 `[0x12, ≠3]` → 参数异常；
+   - 收到 order 5 → 进度；进度 > `pre` 即视为已经触发（`pv/thread/thread_work.cpp:L361-L372`）；
+   - order 3 → 裁剪信息；
+   - order 1 → 通道数据；
+   - order 6 → 采集完成。
+6. 连续 20 次（每次约 100 ms）没有读到数据，上游判为"应答超时"（`L412-L419`）。
+7. 结束时：停止读线程，发 `0x15`，再循环同步读排空，最多 1000 次（`L471-L497`）。
+8. GUI 在采集完成、且两路 PWM 都已关闭时才发 `0x87 0`（`qml/session/Session.qml:L318-L321`）。
+
+`[HIL-VERIFY]`：
+- 等待触发期间，设备是否周期性发送 order 5？atk-cli 的"是否已触发"判定依赖它。
+- order 6 与 order 3 的先后顺序。
+
+---
+
+## 8. 复位态与 PWM 的关系（影响 atk-cli 清理策略）
+
+### 8.1 源码事实 `[SRC]`
+- GUI 打开 PWM 前先 `fpgaActive()`，也就是发 `0x87 1`（`qml/session/content/SetContent.qml:L1021-L1029`）。
+- 两路 PWM 都关闭后，GUI 才发 `fpgaDormancy()`，即 `0x87 0`（`L1033-L1034`、`L1144-L1145`）；采集结束后也一样，只在两路都关时才休眠（`qml/session/Session.qml:L318-L321`）。
+- 每次采集前，GUI 都会发 `0x87 1`，此时 PWM 可能正在运行（`pv/data/session.cpp:L116`）。
+
+### 8.2 推论
+- `0x87 0` 很可能会停掉 PWM 输出，所以 GUI 才刻意避开。
+- 在 PWM 运行时发 `0x87 1` 应当是安全的，因为 GUI 每次采集都这么做。
+- `[HIL-VERIFY]`（Gate 2 前必须确认）：
+  - (a) `0x87 0` 是否会停掉 PWM。
+  - (b) `0x87 1` 是否会打断正在运行的 PWM。
+  - (c) **主机关闭 USB 句柄、进程退出后，PWM 是否继续输出**。HIL 用例依赖"`atk-cli pwm` 进程退出后，PWM 仍在输出"。
+
+### 8.3 `[CLI]` 策略（同步修订 SPEC `REQ-HAL-01`）
+- `capture` 和 `pwm` 退出时**不发** `0x87 0`。
+- 只有 `reset` 才执行"关闭两路 PWM，再发 `0x87 0`"。
+- 如果 (c) 的结论是"不会继续输出"，HIL 夹具改为让 `capture` 携带 `--pwm0` / `--pwm1` 参数，在同一个进程内先开 PWM 再采集（作为 SPEC 的备选方案）。
+
+---
+
+## 9. PWM `0x17` `[SRC]`
+`pv/controller/session_controller.cpp:L351-L374`；`pv/usb/usb_control.cpp:L693-L704`
+
+- 开启：`[sel, period:u32 LE, high:u32 LE]`。
+  - `sel` 为 `0x11` 时是 PWM0，`0x21` 时是 PWM1。
+  - `period = qRound(200e6 / f)`。
+  - `high = qRound(period × duty / 100)`。
+- 关闭：PWM0 发 `[0x10]`，PWM1 发 `[0x20]`。上游 `CloseAllPWM` 先发 `[0x20]` 再发 `[0x10]`。
+- 时钟：200 MHz，由公式推出。`[HIL-VERIFY]` 实测输出频率误差，用于确认时钟。
+- GUI 的输入范围：
+  - 频率为整数，单位可选 Hz / kHz / MHz；Hz、kHz 档上限 999，MHz 档上限 20，所以总范围是 1 Hz–20 MHz（`qml/session/content/SetContent.qml:L1053-L1075`）。
+  - 占空比为整数 1–99%（`L1092-L1093`）。
+- `actual_freq_hz = 200e6 / period`；`actual_duty_pct = high / period × 100`。
+- 上游的 `maxHz` 是 `qint32`，最大值为 `2e8`，即 f=1 Hz 时 `period=2e8`，不会溢出。
+
+---
+
+## 10. 与 SPEC v1.2 第 4 节的差异（本文为准，SPEC 已同步修订）
+
+| # | SPEC v1.2 原文 | 本文结论 |
+| :--: | :--- | :--- |
+| 1 | 第 4 节部分行号是估计值（如 `session_controller.cpp:L224-L238`） | 以本文行号为准，SPEC 第 4 节改为引用本文 |
+| 2 | 1-bit 位序标为 `[HIL-VERIFY]` | 源码确定为 LSB 在先（第 6 节），降级为只需在 HIL 中回归 |
+| 3 | CRC 码表标为 `[HIL-VERIFY]` | 已与 `0xEDB88320` 码表逐项比对一致；初值为 0，不同于 zlib |
+| 4 | `REQ-HAL-01` 清理流程含 `0x87 0` | 改为只有 `reset` 才发（第 8 节） |
+| 5 | 没有提到 MCU 的 Bootloader 应答 | 新增 `0x62` 与"`>200` 字节包"两种情形，一律按 `NO_DEVICE` 处理（5.1） |
+| 6 | 没有提到 FPGA 版本门限 | 新增 FPGA 版本 ≥ 115 的要求（5.2） |
+| 7 | 没有提到 MCU 原始帧的填充 | `[CLI]` 后部填 0（2.1） |
+
+## 11. `[HIL-VERIFY]` 清单与抓包方法
+
+抓包方法见 `tests/replay/fixtures/README.md`。下表的场景编号对应该文件中的场景表。
+
+| ID | 待确认项 | 方法 | 场景 |
+| :--- | :--- | :--- | :--- |
+| V1 | order 3–6 payload `[0..1]` 的含义 | 抓包，看各 order 帧的前 2 字节 | S3、S4 |
+| V2 | MCU 应答 `[7]`、order 2 `[4]` 的含义 | 抓包；只记录，不参与判定 | S1 |
+| V3 | 多通道触发是 AND 还是 OR，多个边沿条件同时设置的语义 | GUI 设 CH0 下降沿 + CH1 高电平（PWM0 50 kHz、PWM1 1 kHz）；再设 CH0 上升沿 + CH1 上升沿，观察触发点 | S5 |
+| V4 | 等待触发期间是否周期性发送 order 5 | 无激励时进入等待，抓包 ≥ 3 s | S6 |
+| V5 | order 3 与 order 6 的到达顺序 | 抓包 | S4 |
+| V6 | `0x87 0` / `0x87 1` 对 PWM 的影响 | PWM0 开启后，GUI 执行一次采集，用另一台仪器或 DL16 自身的 CH 观察 PWM | S2、S4 |
+| V7 | 关闭 USB 句柄、进程退出后，PWM 是否持续输出 | GUI 开 PWM0 后直接退出 GUI，观察 PWM | S2 |
+| V8 | 设备序列号是否全部为 `ATK22` | 有第 2 台设备时用 `lsusb -v` | — |
+| V9 | PWM 时钟是否为 200 MHz | 在 HIL-02 中测得频率误差 ≤ 1% 即视为通过 | Gate 2 |
+| V10 | 0.1 V 阈值步进与 ±5 V 的边界是否被固件接受 | 抓包看 `0x11` 字节 1；GUI 设 −5.0、5.0 | S3 |
