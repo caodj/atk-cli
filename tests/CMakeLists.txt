@@ -1,16 +1,24 @@
 # ============================================================================
-# 测试（SPEC 3.1：unit/ 纯离线；replay/ 与 hil/ 于 Gate 1 / Gate 2 加入）
+# 测试（SPEC 3.1：unit/ 纯离线；replay/ 与 hil/ 于后续轮次/Gate 加入）
 # ============================================================================
 
 function(atk_add_unit_test name)
     add_executable(${name} unit/${name}.cpp)
     atk_configure_target(${name})
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unit)
-    target_link_libraries(${name} PRIVATE atk_core)
+    target_link_libraries(${name} PRIVATE atk_core ${ARGN})
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
 atk_add_unit_test(test_alloc_guard)
+atk_add_unit_test(test_sys_posix)
+atk_add_unit_test(test_proto_frame atk_proto)
+atk_add_unit_test(test_proto_parser atk_proto)
+atk_add_unit_test(test_proto_sink atk_proto)
+atk_add_unit_test(test_proto_codec atk_proto)
+atk_add_unit_test(test_proto_transpose atk_proto)
+atk_add_unit_test(test_cli_parse atk_cli_lib atk_proto)
+atk_add_unit_test(test_cli_json atk_cli_lib)
 
 # 封印后分配必须 abort（CTest 的 WILL_FAIL 不覆盖信号终止，故经脚本断言）
 add_executable(test_alloc_guard_abort unit/test_alloc_guard_abort.cpp)

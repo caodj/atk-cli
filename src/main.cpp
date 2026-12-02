@@ -1,13 +1,11 @@
 // ============================================================================
 // atk-cli 入口（SPEC 第 5 节）
 //
-// 当前为 Gate 1 之前的骨架：仅支持 --help / --version，其余子命令尚未实现，
-// 按 SPEC 5.1 视为参数非法返回 EXIT_INVALID_ARGS。
-// 生命周期约定（SPEC REQ-ARCH-06）：参数解析 → 预分配 → seal_allocator() → 执行。
+// 当前仅支持 --help / -h / --version，其余子命令将在后续轮次接入；
+// 堆分配封印（SPEC REQ-ARCH-06）通过 SealGuard 仅包裹采集热路径，不在进程入口全局封印。
 // ============================================================================
 
 #include "cli/exit_code.hpp"
-#include "core/alloc_guard.hpp"
 
 #include <cstddef>
 #include <cstdio>
@@ -56,9 +54,5 @@ void write_out(std::string_view text, std::FILE* stream) noexcept {
 
 int main(int argc, char* argv[]) {
     const std::span<char* const> args{argv, static_cast<std::size_t>(argc)};
-
-    // 当前无需预分配；启动阶段结束即封印
-    atk::core::seal_allocator();
-
     return atk::cli::to_int(run(args));
 }

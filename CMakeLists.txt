@@ -86,19 +86,40 @@ function(atk_configure_target target)
 endfunction()
 
 # === 4. 业务目标（分层见 docs/SPEC.md 3.1） ===
-# [core] 堆分配封印等跨层基础设施
+# [core] 堆分配封印、信号与 fsync 等跨层基础设施
 add_library(atk_core STATIC
     src/core/alloc_guard.cpp
+    src/core/sys_posix.cpp
 )
 atk_configure_target(atk_core)
 target_include_directories(atk_core PUBLIC ${PROJECT_SOURCE_DIR}/src)
+
+# [L1] 纯内存协议编解码与分块转置（无 libusb / fs / clock 依赖）
+add_library(atk_proto STATIC
+    src/proto/frame.cpp
+    src/proto/frame_parser.cpp
+    src/proto/channel_sink.cpp
+    src/proto/codec.cpp
+    src/proto/transpose.cpp
+)
+atk_configure_target(atk_proto)
+target_include_directories(atk_proto PUBLIC ${PROJECT_SOURCE_DIR}/src)
+
+# [L6] CLI 参数解析与 JSON 输出工具库
+add_library(atk_cli_lib STATIC
+    src/cli/parse.cpp
+    src/cli/json_writer.cpp
+)
+atk_configure_target(atk_cli_lib)
+target_include_directories(atk_cli_lib PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(atk_cli_lib PRIVATE atk_core)
 
 # [L6] CLI 可执行文件
 add_executable(atk-cli
     src/main.cpp
 )
 atk_configure_target(atk-cli)
-target_link_libraries(atk-cli PRIVATE atk_core)
+target_link_libraries(atk-cli PRIVATE atk_cli_lib atk_proto atk_core)
 target_compile_definitions(atk-cli PRIVATE ATK_CLI_VERSION="${PROJECT_VERSION}")
 
 # === 5. 测试 ===

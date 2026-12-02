@@ -1,0 +1,135 @@
+#pragma once
+
+// ============================================================================
+// DL16 已核实协议常量（SPEC REQ-PROTO-02）
+//
+// 本文件仅存放可溯源至 docs/DL16_PROTOCOL.md（或 SPEC 明确条款）的常量；
+// 严禁出现任何未冻结 [HIL-VERIFY] 值（集中放在 provisional.hpp）或禁用指令码。
+// ============================================================================
+
+#include <cstddef>
+#include <cstdint>
+
+namespace atk::proto {
+
+// --- USB 设备与端点（DL16_PROTOCOL.md §1）---
+inline constexpr std::uint16_t k_usb_vid = 0x1A86U;      // DL16_PROTOCOL.md §1
+inline constexpr std::uint16_t k_usb_pid = 0xFFCCU;      // DL16_PROTOCOL.md §1
+inline constexpr int k_usb_interface = 0;                // DL16_PROTOCOL.md §1
+inline constexpr std::uint8_t k_endpoint_out = 0x02U;    // DL16_PROTOCOL.md §1
+inline constexpr std::uint8_t k_endpoint_in = 0x81U;     // DL16_PROTOCOL.md §1
+
+// --- 链路层尺寸与帧界定符（DL16_PROTOCOL.md §2.1, §2.2, §2.4, §3.1, §3.2）---
+inline constexpr std::size_t k_mcu_frame_size = 512U;            // DL16_PROTOCOL.md §2.1
+inline constexpr std::size_t k_mcu_max_args_len = 510U;          // DL16_PROTOCOL.md §2.1 (512 - 2)
+inline constexpr std::size_t k_fpga_block_size = 2048U;          // DL16_PROTOCOL.md §2.2, §2.4
+inline constexpr std::size_t k_fpga_plane_bytes = 512U;          // DL16_PROTOCOL.md §2.4
+inline constexpr std::size_t k_fpga_plane_u16_count = 256U;      // DL16_PROTOCOL.md §2.4
+inline constexpr std::size_t k_fpga_plane_count = 4U;            // DL16_PROTOCOL.md §2.4
+inline constexpr std::size_t k_async_transfer_size = 16384U;     // DL16_PROTOCOL.md §3.1
+inline constexpr std::size_t k_fpga_preamble_len = 8U;           // DL16_PROTOCOL.md §2.2
+inline constexpr std::size_t k_fpga_max_payload_len = 254U;      // DL16_PROTOCOL.md §2.2 (len+1 <= 255)
+inline constexpr std::size_t k_fpga_outer_overhead = 16U;        // DL16_PROTOCOL.md §2.2 (8+1+2+1+4)
+inline constexpr std::size_t k_upstream_header_len = 4U;         // DL16_PROTOCOL.md §3.2
+inline constexpr std::size_t k_upstream_trailer_len = 2U;        // DL16_PROTOCOL.md §3.2
+inline constexpr std::size_t k_upstream_frame_overhead = 6U;     // DL16_PROTOCOL.md §3.2 (4+2)
+inline constexpr std::uint8_t k_frame_header = 0x0AU;            // DL16_PROTOCOL.md §2.1, §2.2, §3.2
+inline constexpr std::uint8_t k_frame_trailer = 0x0BU;           // DL16_PROTOCOL.md §2.2, §3.2
+inline constexpr std::uint8_t k_upstream_trailer_zero = 0x00U;   // DL16_PROTOCOL.md §3.2
+
+// --- CRC32 参数（DL16_PROTOCOL.md §2.3）---
+inline constexpr std::uint32_t k_crc32_poly = 0xEDB88320U;       // DL16_PROTOCOL.md §2.3
+inline constexpr std::uint32_t k_crc32_init = 0x00000000U;       // DL16_PROTOCOL.md §2.3 (初值为 0)
+inline constexpr std::uint32_t k_crc32_final_xor = 0xFFFFFFFFU;  // DL16_PROTOCOL.md §2.3
+
+// --- 允许使用的 MCU 指令码（DL16_PROTOCOL.md §4.1）---
+inline constexpr std::uint8_t k_mcu_op_version = 0x81U;          // DL16_PROTOCOL.md §4.1
+inline constexpr std::uint8_t k_mcu_op_reset_state = 0x87U;      // DL16_PROTOCOL.md §4.1
+inline constexpr std::uint8_t k_mcu_reset_dormant = 0x00U;       // DL16_PROTOCOL.md §4.1
+inline constexpr std::uint8_t k_mcu_reset_active = 0x01U;        // DL16_PROTOCOL.md §4.1
+
+// --- MCU 版本应答常量（DL16_PROTOCOL.md §5.1）---
+inline constexpr std::size_t k_mcu_reply_min_len = 9U;           // DL16_PROTOCOL.md §5.1
+inline constexpr std::uint8_t k_mcu_reply_fixed_byte2 = 0x01U;   // DL16_PROTOCOL.md §5.1
+inline constexpr std::uint8_t k_mcu_state_app = 0x61U;           // DL16_PROTOCOL.md §5.1
+inline constexpr std::uint8_t k_mcu_state_bootloader = 0x62U;    // DL16_PROTOCOL.md §5.1
+inline constexpr std::uint8_t k_mcu_bootloader_heuristic_min = 201U; // DL16_PROTOCOL.md §5.1 (>200)
+inline constexpr std::uint8_t k_device_level_normal = 0U;        // DL16_PROTOCOL.md §5.1
+inline constexpr std::uint8_t k_device_level_plus = 1U;          // DL16_PROTOCOL.md §5.1
+
+// --- FPGA 下行指令码（DL16_PROTOCOL.md §4.2）---
+inline constexpr std::uint8_t k_fpga_op_device_info = 0x10U;     // DL16_PROTOCOL.md §4.2
+inline constexpr std::uint8_t k_fpga_op_config = 0x11U;          // DL16_PROTOCOL.md §4.2
+inline constexpr std::uint8_t k_fpga_op_trigger = 0x12U;         // DL16_PROTOCOL.md §4.2
+inline constexpr std::uint8_t k_fpga_op_stop = 0x15U;            // DL16_PROTOCOL.md §4.2
+inline constexpr std::uint8_t k_fpga_op_pwm = 0x17U;             // DL16_PROTOCOL.md §4.2
+inline constexpr std::uint8_t k_fpga_op_exit = 0x18U;            // DL16_PROTOCOL.md §4.2 (正常退出不发)
+
+// --- 上行 order 编号（DL16_PROTOCOL.md §3.2, §3.3）---
+inline constexpr std::uint8_t k_order_min = 1U;                  // DL16_PROTOCOL.md §3.2
+inline constexpr std::uint8_t k_order_max = 6U;                  // DL16_PROTOCOL.md §3.2
+inline constexpr std::uint8_t k_order_channel_data = 1U;         // DL16_PROTOCOL.md §3.3
+inline constexpr std::uint8_t k_order_device_info = 2U;          // DL16_PROTOCOL.md §3.3
+inline constexpr std::uint8_t k_order_trigger_offset = 3U;       // DL16_PROTOCOL.md §3.3
+inline constexpr std::uint8_t k_order_ack = 4U;                  // DL16_PROTOCOL.md §3.3
+inline constexpr std::uint8_t k_order_progress = 5U;             // DL16_PROTOCOL.md §3.3
+inline constexpr std::uint8_t k_order_complete = 6U;             // DL16_PROTOCOL.md §3.3
+
+// --- FPGA 设备信息与应答常量（DL16_PROTOCOL.md §3.3, §5.2）---
+inline constexpr std::uint8_t k_fpga_status_ok = 1U;             // DL16_PROTOCOL.md §5.2
+inline constexpr std::uint16_t k_fpga_min_version = 115U;        // DL16_PROTOCOL.md §5.2
+inline constexpr std::uint8_t k_usb_speed_2_0 = 2U;              // DL16_PROTOCOL.md §5.2
+inline constexpr std::uint8_t k_usb_speed_3_0 = 3U;              // DL16_PROTOCOL.md §5.2
+inline constexpr std::uint8_t k_trigger_ack_accepted = 3U;       // DL16_PROTOCOL.md §3.3
+inline constexpr std::uint8_t k_stream_complete_overflow = 1U;   // DL16_PROTOCOL.md §3.3
+
+// --- 通道、配置、触发、采样率与 PWM 常量（DL16_PROTOCOL.md §6, §7, §9）---
+inline constexpr std::size_t k_channel_count = 16U;              // DL16_PROTOCOL.md §7.2, §7.3
+inline constexpr std::size_t k_config_payload_len = 13U;         // DL16_PROTOCOL.md §7.1
+inline constexpr std::size_t k_trigger_payload_len = 9U;         // DL16_PROTOCOL.md §7.3
+inline constexpr std::size_t k_pwm_enable_payload_len = 9U;      // DL16_PROTOCOL.md §9
+inline constexpr std::size_t k_pwm_disable_payload_len = 1U;     // DL16_PROTOCOL.md §9
+inline constexpr std::uint8_t k_mode_buffer_bit = static_cast<std::uint8_t>(1U << 7U); // DL16_PROTOCOL.md §7.1 bit7
+inline constexpr std::uint8_t k_mode_rle_bit = static_cast<std::uint8_t>(1U << 6U);    // DL16_PROTOCOL.md §7.1 bit6
+inline constexpr std::uint8_t k_threshold_neg_bit = static_cast<std::uint8_t>(1U << 7U); // DL16_PROTOCOL.md §7.1 bit7
+inline constexpr double k_threshold_min_v = -5.0;                // DL16_PROTOCOL.md §7.1
+inline constexpr double k_threshold_max_v = 5.0;                 // DL16_PROTOCOL.md §7.1
+inline constexpr std::uint64_t k_u40_max = (1ULL << 40U) - 1ULL; // DL16_PROTOCOL.md §7.1
+inline constexpr std::uint8_t k_nibble_enable_bit = 0x08U;       // DL16_PROTOCOL.md §7.3 bit3
+inline constexpr std::uint8_t k_trigger_immediate_yes = 1U;      // DL16_PROTOCOL.md §7.3
+inline constexpr std::uint8_t k_trigger_immediate_no = 0U;       // DL16_PROTOCOL.md §7.3
+
+inline constexpr std::size_t k_sample_rate_count = 14U;          // DL16_PROTOCOL.md §7.4
+inline constexpr std::uint8_t k_buffer_v1_max_rate_index = 11U;  // DL16_PROTOCOL.md §7.4 (普通版 0..11)
+inline constexpr std::uint8_t k_stream_max_rate_index = 9U;      // DL16_PROTOCOL.md §7.4 (Stream 0..9)
+inline constexpr std::uint64_t k_stream_max_bandwidth_hz = 320'000'000ULL; // DL16_PROTOCOL.md §7.4
+inline constexpr std::uint64_t k_buffer_max_depth_no_rle = 1'000'000'000ULL; // DL16_PROTOCOL.md §7.5
+inline constexpr std::uint64_t k_buffer_max_depth_rle = 10'000'000'000ULL;   // DL16_PROTOCOL.md §7.5
+
+inline constexpr std::uint8_t k_pwm_channel_count = 2U;          // DL16_PROTOCOL.md §9
+inline constexpr std::uint8_t k_pwm0_enable_sel = 0x11U;         // DL16_PROTOCOL.md §9
+inline constexpr std::uint8_t k_pwm1_enable_sel = 0x21U;         // DL16_PROTOCOL.md §9
+inline constexpr std::uint8_t k_pwm0_disable_sel = 0x10U;        // DL16_PROTOCOL.md §9
+inline constexpr std::uint8_t k_pwm1_disable_sel = 0x20U;        // DL16_PROTOCOL.md §9
+inline constexpr std::uint64_t k_pwm_freq_min_hz = 1ULL;         // DL16_PROTOCOL.md §9
+inline constexpr std::uint64_t k_pwm_freq_max_hz = 20'000'000ULL; // DL16_PROTOCOL.md §9
+inline constexpr double k_pwm_duty_min_pct = 1.0;                // DL16_PROTOCOL.md §9 / SPEC §4.7
+inline constexpr double k_pwm_duty_max_pct = 99.0;               // DL16_PROTOCOL.md §9 / SPEC §4.7
+
+// --- 上行数据与超时常量（DL16_PROTOCOL.md §3.1, §6, §7.2, §7.6; SPEC REQ-PROTO-04）---
+inline constexpr std::size_t k_order1_header_len = 2U;           // DL16_PROTOCOL.md §3.3
+inline constexpr std::size_t k_order2_min_payload_len = 9U;      // DL16_PROTOCOL.md §5.2
+inline constexpr std::size_t k_order3_stream_min_len = 7U;       // DL16_PROTOCOL.md §7.2 (2 + 5)
+inline constexpr std::size_t k_order3_buffer_min_len = 87U;      // DL16_PROTOCOL.md §7.2 (2 + 5 + 16*5)
+inline constexpr std::size_t k_order3_rle_min_len = 88U;         // DL16_PROTOCOL.md §7.2 (87 + 1)
+inline constexpr std::uint8_t k_order3_flag_capacity_overflow = 0x01U;  // DL16_PROTOCOL.md §7.2 bit0
+inline constexpr std::uint8_t k_order3_flag_bandwidth_overflow = 0x02U; // DL16_PROTOCOL.md §7.2 bit1
+inline constexpr std::size_t k_order4_min_payload_len = 3U;      // DL16_PROTOCOL.md §3.3
+inline constexpr std::size_t k_order5_min_payload_len = 7U;      // DL16_PROTOCOL.md §3.3 (2 + 5)
+inline constexpr std::size_t k_order6_min_payload_len = 2U;      // DL16_PROTOCOL.md §3.3
+inline constexpr std::uint64_t k_rle_max_bytes_before_order3 = 128ULL * 1024ULL * 1024ULL; // SPEC REQ-PROTO-04
+inline constexpr std::uint32_t k_config_settle_ms = 30U;         // DL16_PROTOCOL.md §7.6
+inline constexpr double k_usb_throughput_bps = 250'000'000.0;    // DL16_PROTOCOL.md §3.1 (thread_work.cpp:L89-L96)
+inline constexpr double k_readout_min_timeout_s = 2.0;           // SPEC §7.1
+
+} // namespace atk::proto
