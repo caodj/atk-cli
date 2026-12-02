@@ -474,3 +474,17 @@ build/debug/atk-cli capture --out /tmp/p1.bin --rate 20M --samples 1M \
 ```
 
 **对下一轮（实现）的修订要点**（已实施，2026-12-02 第二轮；同步冻结于 §7.3 与 SPEC §4.5）：`0x12` 载荷改 10 字节（字节 0..7 编码不变，捕获通道用条件或 `F` 半字节、未捕获通道用 `0`；字节 8：`--trigger none` 时置 1、否则置 0；字节 9 恒 0）；条件取值白名单为 `8/9/A/B/C/F`（`B`=双沿可用，据 E33 更正；边沿∧边沿组合由 CLI 拦截，据 E28）；拦截全 `0` 使能载荷与长度≠10 的载荷（编码器固定 10 字节）。
+
+### 12.2 第三轮：HIL-03 全用例执行与 AND 反证（2026-12-02，Gate 2 回归）
+
+**背景**：`0x12` 编码冻结（§12.1）后，SPEC §8 Gate 2 的 HIL-03（多条件 AND 回归用例）在 `atk-cli` 全编码路径（CLI 参数 → 编码器 → 下发）下执行。命令、退出码与耗时由脚本 `tests/hil/run_gate2.sh` 逐条记录并断言。
+
+| 步骤 | 命令（摘要） | 退出码 | 观测 |
+| :--- | :--- | :--: | :--- |
+| PWM1→CH1 再确认 | `pwm --ch 1 --freq 1k --duty 50 --enable`；`capture --rate 20M --samples 1M --channels 1 --trigger none` | 0 | `stats` CH1：1000 Hz / 50%，误差 0（判定阈值 ≤1% / ≤2%）——夹具连通 |
+| AND 主用例（可满足） | PWM0 50 kHz/50% + PWM1 1 kHz/50%；`capture --channels 0,1 --trigger 0:falling,1:high --pre-trigger 10` | 0 | `trigger_sample_index=100000`；t=0 ±1 采样（20 MHz 下 ±50 ns）内 CH0 `falling`（`t_ns=0`），`levels_at_t0` CH1==1；触发通道与电平通道数据同时回传（E27 的 CLI 等价） |
+| CH1 恒 0 确认 | `pwm --ch 1 --disable`；`capture --channels 0,1 --trigger none` | 0 | `stats` CH1：`edges=0`、`idle_level=0`（全程恒 0） |
+| AND 反证（不可满足分支） | 同主用例命令 + `--timeout-ms 1500` | 4 | `error.code=TRIGGER_TIMEOUT`，进程总耗时 2261 ms；AND 语义下 `1:high` 不可满足，设备等待直至超时（E26 的 CLI 等价） |
+| AND 反证（可满足替代） | 同命令改 `--trigger 0:falling,1:low` | 0 | t=0 CH0 `falling`（`t_ns=0`）、`levels_at_t0` CH1==0 |
+
+**结论**：E26/E27 冻结的多条件 AND 语义在 `atk-cli` 生成的 `0x12` 编码下成立——不可满足分支等待至超时（退出 4），可满足分支 t=0 同时命中 CH0 边沿与 CH1 电平，且各通道数据同时回传。PWM1→CH1 连通在本轮再次确认。同轮 HIL-01..HIL-09 全部通过（SPEC §8 第二轮执行结果表），HIL-04 的 5 轮触发超时（退出 4，2231–2273 ms）与 HIL-05 的 5 轮紧接采集（退出 0、`trigger_sample_index==pre`、首帧无残留）同为 REQ-HAL-01/REQ-HAL-02 的真机回归证据。

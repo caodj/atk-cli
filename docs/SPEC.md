@@ -27,6 +27,7 @@
 
 | v1.5.0 | Gate 2 真机实测（`DL16_PROTOCOL.md` §12）：已唤醒的 FPGA 不回应 `0x10`，而 `0x87 0` → `0x87 1` 不影响 PWM、进程退出后 PWM 继续输出（V6、V7）。据此握手改为与上游一致的 `0x87 0` → `0x87 1` 唤醒；清理流程仍不发 `0x87 0`；取消 `capture --pwm0/--pwm1` 备选方案。udev 规则改名为 `70-atk-dl16.rules`。另据实测：不开 RLE 时每通道深度上限 62.5M（`--rle auto` 超出即开 RLE）；`[READOUT]` 超时改为 `3 × samples / 20e6`；记录 HIL 首轮结果（触发不生效，HIL-02..05 未通过） |
 | v1.6.0 | Gate 2 第二轮（硬件触发解阻塞）：`0x12` 触发编码冻结（`DL16_PROTOCOL.md` §12.1）——载荷恰为 10 字节（字节 0–7 半字节编码不变；条件半字节 `8/9/A/B/C/F`，`B`=双沿复测有效；字节 8：`--trigger none` 时 1、否则 0；字节 9 恒 0），多条件 AND 语义冻结；CLI 保留“最多 1 个边沿条件”拦截（E28，`k_trigger_max_edge_conditions`）；编码器拒绝全 0 使能载荷；4.5 改写为冻结格式；capture 成功 JSON 与 `.meta.json` 新增 `trigger_source:"hardware"`（`--trigger none` 不输出，`.meta.json` 读取端兼容存在/缺失）；§12.1 记录更正（E07 实际下发 `e0` 而非 `B`；E28 结论改为 CLI 拦截）；replay 合成 fixture 的 `0x12` OUT 帧按新编码重新生成（仅 0x12 帧，上行数据不变） |
+| v1.6.1 | Gate 2 HIL 回归通过：新增真机脚本 `tests/hil/run_gate2.sh`（HIL-01..09 逐用例断言实际命令、退出码、JSON 关键字段与进程耗时；HIL-03 含 PWM1→CH1 再确认与 AND 反证；HIL-07 以 LD_PRELOAD libusb 调用计数证明不打开设备、不发帧，代替需 root 的 usbmon；不进 ctest，输出目录可指定且不写仓库内）。§8 新增第二轮执行结果表（9/9 通过），§9 勾选 HIL 回归；`DL16_PROTOCOL.md` §12.2 记录 HIL-03 的 AND HIL 证据 |
 
 ---
 
@@ -380,6 +381,20 @@ Gate 2 真机冻结（2026-12-02，依据 `DL16_PROTOCOL.md` §7.3 与 §12.1 �
 | HIL-08 | 通过 | SIGINT 后约 1.86 s 退出 7、无残留文件；随后的采集成功（因触发不可用，以不带触发的采集代替 HIL-02） |
 | HIL-09 | 通过 | 100M 点 RLE，CH0 1 kHz / 50%，高低电平各 500000 ns |
 
+**第二轮执行结果**（2026-12-02，脚本 `tests/hil/run_gate2.sh`，硬件触发解阻塞后全用例回归；DL16 普通版 MCU 1.9 / FPGA 2.22，USB 端口 `1-2`；耗时为脚本实测进程墙钟）：
+
+| 用例 | 结果 | 说明 |
+| :--- | :---: | :--- |
+| HIL-01 | 通过 | 退出 0（385 ms）：`model=DL16`、`level=0`、`usb_path=1-2`，sysfs `idVendor/idProduct` = `1a86/ffcc` 一致 |
+| HIL-02 | 通过 | 退出 0（824 ms）；`trigger_source="hardware"`、`trigger_sample_index=100000`；CH0 100000.0 Hz（误差 0 ≤ 1%）、占空比 30%（误差 0 ≤ 2%）；`inspect` 中 t=0 处 `t_ns=0` CH0 rising（±1 采样内） |
+| HIL-03 | 通过 | PWM1→CH1 再确认：CH1 1000 Hz / 50%（误差 0）；AND 采集退出 0（设备侧 442 ms），`trigger_sample_index=100000`，t=0 CH0 falling 且 `levels_at_t0` CH1==1；AND 反证：PWM1 关闭（`--trigger none` 确认 CH1 恒 0，`edges=0`）后同命令 + `--timeout-ms 1500` 退出 4 `TRIGGER_TIMEOUT`（2261 ms），改 `1:low` 退出 0 且 t=0 CH1==0（详见 `DL16_PROTOCOL.md` §12.2） |
+| HIL-04 | 通过 | 5/5 轮退出严格 4、`error.code=TRIGGER_TIMEOUT`，耗时 2231–2273 ms（均在 1500–3500 ms），无 `.bin`/`.meta.json`/`.tmp` 残留 |
+| HIL-05 | 通过 | 5/5 轮紧接 HIL-04 后退出 0（不插拔、不 reset），`trigger_sample_index==100000`（=pre），t=0 ±1 采样 CH0 rising，CH0 10 kHz（误差 0 ≤ 1%）——首帧无残留数据 |
+| HIL-06 | 通过 | 退出 0；`triggered=false`、`trigger_sample_index=0`、JSON 无 `trigger_source` 字段；CH0 10.000 MHz（误差 0 ≤ 1%）、占空比 52%（4 ns 分辨率，≤5%） |
+| HIL-07 | 通过 | 8 类非法参数均退出严格 2（`INVALID_ARGS`/`UNSUPPORTED_RATE`/`UNSUPPORTED_TRIGGER`）；`LD_PRELOAD` libusb 调用计数全 0（正对照 `list`：`open=1`、`submit=45`，证明计数生效；代替需 root 的 usbmon） |
+| HIL-08 | 通过 | 启动 0.8 s 后发 SIGINT，总耗时 1166 ms 退出 7、无残留文件；随后 HIL-02 全判据复跑通过 |
+| HIL-09 | 通过 | 退出 0（进程 6503 ms，设备侧 5425 ms）；`rle_enabled=true`、`trigger_sample_index=0`；CH0 1000 Hz / 50%（误差 0） |
+
 ### Gate 3：Stream 模式与导出
 - [ ] Stream 模式 3 通道 @ 100 MHz 连续采集 1 s（`100M` 点）不丢包；16 通道 @ 20 MHz 连续采集 1 s 同样不丢包；ASan 零报错。
 - [ ] 人为制造超带宽或超容，返回退出码 5 `STREAM_OVERFLOW`。
@@ -398,7 +413,7 @@ Gate 2 真机冻结（2026-12-02，依据 `DL16_PROTOCOL.md` §7.3 与 §12.1 �
 | 输出契约 | `--json` 时 `stdout` 中只有一个 JSON 对象（有测试断言） | `[ ]` |
 | 内存与边界 | `SealGuard` 采集热路径内没有任何堆分配；流式转置不分配全量 `u16` 缓冲；RLE 和帧解析能抵御畸形输入 | `[ ]` |
 | 超时与清理 | 超时、SIGINT、USB 错误三条路径都执行了 `ABORT_AND_FLUSH`，并且下一次采集正常 | `[ ]` |
-| HIL 回归 | HIL-01 到 HIL-09 全部通过 | `[ ]` |
+| HIL 回归 | HIL-01 到 HIL-09 全部通过 | `[x]` 2026-12-02 第二轮：`tests/hil/run_gate2.sh` 全部通过（DL16 普通版，MCU 1.9 / FPGA 2.22，端口 `1-2`；结果见 §8 第二轮执行结果表） |
 | 许可证 | `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 齐全 | `[ ]` |
 
 ---
