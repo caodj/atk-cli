@@ -499,8 +499,7 @@ decode_order6_complete(std::span<const std::uint8_t> payload) noexcept {
 }
 
 double compute_readout_timeout_s(std::uint64_t samples, std::uint64_t pre_trigger_depth,
-                                 std::uint64_t rate_hz,
-                                 std::uint8_t enabled_channel_count) noexcept {
+                                 std::uint64_t rate_hz) noexcept {
     if (rate_hz == 0ULL) {
         return k_readout_min_timeout_s;
     }
@@ -508,9 +507,7 @@ double compute_readout_timeout_s(std::uint64_t samples, std::uint64_t pre_trigge
         (samples > pre_trigger_depth) ? (samples - pre_trigger_depth) : 0ULL;
     const double post_time_s =
         static_cast<double>(post_samples) / static_cast<double>(rate_hz);
-    const double transfer_time_s =
-        (3.0 * static_cast<double>(samples) * static_cast<double>(enabled_channel_count)) /
-        k_usb_throughput_bps;
+    const double transfer_time_s = (3.0 * static_cast<double>(samples)) / k_readout_rows_per_s;
     return std::max(k_readout_min_timeout_s, post_time_s + transfer_time_s);
 }
 

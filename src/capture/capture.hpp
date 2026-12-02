@@ -6,7 +6,7 @@
 // - 仅依赖 hal::Transport 与 hal::Clock（SPEC REQ-ARCH-07）；
 // - 预分配全部采集缓冲后，[CONFIGURE] 至 [READOUT]/[STREAMING] 结束全程在
 //   core::SealGuard 封印热路径内运行，零堆分配；
-// - 所有退出路径均执行有界 ABORT_AND_FLUSH（REQ-HAL-01），严禁发送 0x87 0 与 0x18。
+// - 所有退出路径均执行有界 ABORT_AND_FLUSH（REQ-HAL-01），清理流程不发 0x87 0 与 0x18。
 // ============================================================================
 
 #include "cli/exit_code.hpp"

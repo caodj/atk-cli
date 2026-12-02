@@ -481,15 +481,7 @@ void write_capture_json(const OutputConfig& out_cfg, const capture::ValidatedCap
     writer.field_bool("ok", true);
     writer.field_string("command", "capture");
 
-    writer.key("device");
-    writer.begin_object();
-    writer.field_string("model", result.device.model_view());
-    writer.field_uint("level", result.device.level);
-    writer.field_string("mcu_fw", result.device.mcu_fw_view());
-    writer.field_string("fpga_fw", result.device.fpga_fw_view());
-    writer.field_string("usb", result.device.usb_speed_view());
-    writer.field_string("usb_path", result.device.usb_path_view());
-    writer.end_object();
+    write_device_json(writer, result.device);
 
     writer.key("config");
     writer.begin_object();

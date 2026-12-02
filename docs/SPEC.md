@@ -3,7 +3,7 @@
 | 元数据项 | 内容 |
 | :--- | :--- |
 | **文档编号** | `SPEC-ATK-DL16-CLI-001` |
-| **版本** | `v1.4.1` |
+| **版本** | `v1.5.0` |
 | **目标产物** | `atk-cli`（独立无头 C++23 命令行工具） |
 | **目标硬件** | 正点原子 ATK-DL16（普通版，16 通道，USB 2.0，约 1 Gbit 采样缓存，2 路 PWM 输出）；DL16 Plus（`level==1`）v1 允许接入并按普通版参数上限采集，不单独验收高速/大深度档位 |
 | **上游参考源** | `reference/atk-logic`（`alientek-openedv/atk-logic`，commit `0dff562` "update 2024.5.13"，GPL-3.0） |
@@ -24,6 +24,8 @@
 | v1.3.0 | Gate 0 完成：第 4 节降为摘要，行号与字节级细节以 `docs/DL16_PROTOCOL.md` 为准。CRC 码表和 1-bit 位序已由源码确定（LSB 在先）。`REQ-HAL-01` 的清理流程去掉 `0x87 0`，避免关掉 PWM。新增 MCU Bootloader 态（`0x62`）的识别与 FPGA 版本门限（≥ 115） |
 | v1.4.0 | 规格审核修订：改为流式分块转置落盘（取消全量 `u16` 内存缓冲），`seal_allocator` 通过 `SealGuard` 仅包裹采集热路径；平台封装统一移入 `src/core/sys_posix.*` 并修正 Gate 1 `grep` 规则；修正 `REQ-PROTO-04` RLE 容量、流式裁剪与 `count==0` 语义；明确握手禁发 `0x87 0`；新增 7.2 Stream 状态机与 `[READOUT]` 剩余采样时长超时公式；明确 DL16 Plus 按普通版上限采集；`--channels`/`--trigger` 允许省略（默认 `0-15`/`none`，无触发时 `trigger_sample_index=0`）；补齐单位后缀、`.sr` ZIP `STORE` 封装、原子写 `.meta.json` 及 `stats`/`inspect` 边界契约；修正 Replay 比对基准（改用 CSV 参考规避上游二进制导出位偏移缺陷） |
 | v1.4.1 | Gate 1 规格决定同步：明确 7.1 `[READOUT]` 精确总超时公式 `max(2 s, (samples − pre) / rate + 3 × samples × 启用通道数 / 250e6 s)`（注明 `250e6` 来自上游 `pv/thread/thread_work.cpp:L89-L96` 传输池吞吐常量）；明确 4.4/7.2 Stream 模式 `pre = 0`（`0x11` 字节 8–12 恒为 `0`，标为 `[HIL-VERIFY]`，对应 `DL16_PROTOCOL.md` V12）；在 `REQ-PROTO-04` 中说明 `ceil((depth + 7) / 8)` 的 `+7` 用于容纳收尾移位前的 `0..7` 比特位偏移（`skip_bits & 7`）；更新第 8 节 Gate 1 验收勾选状态 |
+
+| v1.5.0 | Gate 2 真机实测（`DL16_PROTOCOL.md` §12）：已唤醒的 FPGA 不回应 `0x10`，而 `0x87 0` → `0x87 1` 不影响 PWM、进程退出后 PWM 继续输出（V6、V7）。据此握手改为与上游一致的 `0x87 0` → `0x87 1` 唤醒；清理流程仍不发 `0x87 0`；取消 `capture --pwm0/--pwm1` 备选方案。udev 规则改名为 `70-atk-dl16.rules`。另据实测：不开 RLE 时每通道深度上限 62.5M（`--rle auto` 超出即开 RLE）；`[READOUT]` 超时改为 `3 × samples / 20e6`；记录 HIL 首轮结果（触发不生效，HIL-02..05 未通过） |
 
 ---
 
@@ -70,13 +72,13 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 ├── docs/
 │   ├── SPEC.md                   # 本文件
 │   └── DL16_PROTOCOL.md          # Gate 0 产物：协议真值表（逐条带源码行号）
-├── packaging/99-atk-dl16.rules
+├── packaging/70-atk-dl16.rules
 ├── reference/atk-logic/          # 上游只读参考，不参与构建，不纳入 git（按 README 克隆）
 ├── src/
 │   ├── core/      # 跨层基础设施：alloc_guard（SealGuard，REQ-ARCH-06）、sys_posix（信号与 fsync，REQ-ARCH-04）
 │   ├── proto/     # [L1] 帧编解码、CRC、2048 字节交织、RLE、触发/阈值/采样率编码、分块转置（纯内存）
 │   ├── hal/       # [L2] Transport 接口：usb/（libusb-1.0）与 replay/（离线回放）两种实现
-│   ├── capture/   # [L3] Buffer/Stream 状态机、超时、流式前导裁剪
+│   ├── capture/   # [L3] Buffer/Stream 状态机、超时、流式前导裁剪；link（握手与收发）、device_ops（list/pwm/reset 会话）
 │   ├── storage/   # [L4] .bin + .meta.json 流式转置与原子落盘；VCD / .sr 导出
 │   ├── analyze/   # [L5] stats / inspect
 │   ├── cli/       # [L6] 参数解析、JSON 输出、退出码映射
@@ -218,9 +220,9 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
    - 只接了 1 台设备时，可以省略 `--device`。
    - 接了多台设备却没有指定 `--device` 时，返回退出码 `2`，`error.code` 为 `AMBIGUOUS_DEVICE`，`hint` 中列出所有候选路径。
    - 实测 DL16 的 USB 序列号描述符是 `ATK22`（2026-12-02，`lsusb -v`；所在端口路径 `1-2`，速率 480 Mbps）。这个值看起来是固定字符串，不能用来区分设备；`list` 只把它作为 `usb_serial` 字段原样输出，**不得**用它做设备选择。`[HIL-VERIFY]` 如果有第 2 台设备，确认它的序列号是否同样是 `ATK22`。
-1. **`list [--json]`**：枚举 `0x1A86:0xFFCC` 设备，返回 `usb_path`、bus/address、`usb_serial`、`model`、`level`（`0` 普通版 / `1` Plus）、MCU / FPGA 版本、USB 速率、`accessible`。握手期间只发 `0x87 1` 唤醒读取 `0x10`，**不发 `0x87 0`**，避免打断正在运行的 PWM。设备被占用、没有权限或固件状态异常时，只返回 `accessible: false` 和原因，`list` 本身依然退出 `0`。
-2. **`reset [--device <usb-path>] [--usb-reset] [--json]`**：依次发 `0x87 1`（确保 FPGA 可收指令）→ `0x15` 停止 → 关闭两路 PWM（`0x17 [0x20]`、`0x17 [0x10]`）→ `0x87 0` 休眠 → 排空 IN 端点（每次同步读超时 50 ms，遇空包即停，最多 1000 次且整个 `reset` 总时长 ≤ 3 s）→ `libusb_clear_halt`。只有加 `--usb-reset` 时才调用 `libusb_reset_device`。
-3. **`pwm --ch <0|1> (--freq <f> --duty <pct> --enable | --disable) [--device …] [--json]`**：参数范围与极值量化拦截见 4.7。`--enable` 前先发 `0x87 1`（与 GUI 一致）；进程退出时不发 `0x87 0`、不发 `0x18`，以保证 PWM 持续输出。如果实测 V7（需 `kill -9` 强杀 GUI 验证）表明关闭 USB 句柄后硬件会自动停掉 PWM，就启用备选方案：给 `capture` 增加 `--pwm0` / `--pwm1` 参数，在同一个进程内先开 PWM 再采集。
+1. **`list [--json]`**：枚举 `0x1A86:0xFFCC` 设备，返回 `usb_path`、bus/address、`usb_serial`、`model`、`level`（`0` 普通版 / `1` Plus）、MCU / FPGA 版本、USB 速率、`accessible`。握手按 `DL16_PROTOCOL.md` §5.3 执行 `0x87 0` → `0x87 1` 唤醒后读取 `0x10`（实测不影响正在运行的 PWM，§12）。设备被占用、没有权限或固件状态异常时，只返回 `accessible: false` 和原因，`list` 本身依然退出 `0`。
+2. **`reset [--device <usb-path>] [--usb-reset] [--json]`**：先完成握手（含 `0x87 0` → `0x87 1` 唤醒，确保 FPGA 可收指令）→ `0x15` 停止 → 关闭两路 PWM（`0x17 [0x20]`、`0x17 [0x10]`）→ `0x87 0` 休眠 → 排空 IN 端点（每次同步读超时 50 ms，遇空包即停，最多 1000 次且整个 `reset` 总时长 ≤ 3 s）→ `libusb_clear_halt`。只有加 `--usb-reset` 时才调用 `libusb_reset_device`。
+3. **`pwm --ch <0|1> (--freq <f> --duty <pct> --enable | --disable) [--device …] [--json]`**：参数范围与极值量化拦截见 4.7。握手后下发 `0x17`；进程退出时不发 `0x87 0`、不发 `0x18`。实测 V7：进程退出、句柄关闭后 PWM 继续输出，后续进程的握手（`0x87 0` → `0x87 1`）也不会打断它（`DL16_PROTOCOL.md` §12），因此不需要 `capture --pwm0/--pwm1` 备选方案。
 4. **`capture --out <bin-path> [options] [--json]`**
    - `--mode buffer|stream`：默认 `buffer`。
    - `--rate <hz>`：**必填**，必须是表 4.6 中当前模式可用的档位。
@@ -230,12 +232,12 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
    - `--threshold <V>`：范围 `−5.0` 到 `5.0`，默认 `1.6` `[HIL-VERIFY 上游默认 3.3V，见 Session.qml:L91，但 SetContent.qml:L653 3.3V CMOS 预设对应阈值为 1.6V；确认默认 1.6V 对 3.3V 目标板的兼容性]`。
    - `--trigger none | <ch>:<cond>[,…]`：默认 `none`；`cond ∈ {rising, falling, either, high, low}`。组合规则见 4.5；同一通道不得重复指定，且**所有触发通道必须包含在 `--channels` 启用列表中**（否则返回退出码 `2`）。Stream 模式下仅允许 `--trigger none`（传非 `none` 返回退出码 `2` `UNSUPPORTED_TRIGGER`）。
    - `--pre-trigger <pct>`：整数 `1–90`，默认 `10`；仅 Buffer 模式可用（Stream 模式下显式传入 `--pre-trigger` 返回退出码 `2`）。
-   - `--rle auto|on|off`：默认 `auto`。**Stream 模式不支持 RLE**（`--mode stream` 下 `auto` 解析为 `off`，显式传 `--rle on` 返回退出码 `2`）；Buffer 模式下 `auto` 仅当 `samples × 启用通道数 > 1e9` 时自动打开（与上游 `SetContent.qml:L1270-L1289` 一致）。
+   - `--rle auto|on|off`：默认 `auto`。**Stream 模式不支持 RLE**（`--mode stream` 下 `auto` 解析为 `off`，显式传 `--rle on` 返回退出码 `2`）；Buffer 模式下 `auto` 在 `samples × 启用通道数 > 1e9`（上游 `SetContent.qml:L1270-L1289`）或 `samples > 62.5M`（v1.5，Gate 2 实测每通道上限，见 `DL16_PROTOCOL.md` §12）时自动打开。
    - `--timeout-ms <ms>`：正整数，默认 `5000`（Buffer 模式下约束等待触发阶段 `[ARMED]` 的超时；Stream 模式下作为最小读超时基线）。
    - `--max-bytes <n>`：默认 `256MiB`，同时分别约束采集期 RAM 预算与落盘文件大小（见 `REQ-ARCH-06`）。
    - 预校验（任一不满足即返回退出码 `2`，且不打开 USB）：
      - `samples ≥ 100`；
-     - Buffer 模式不开 RLE：`samples × 启用通道数 ≤ 1e9`；Buffer 模式开 RLE：`samples × 启用通道数 ≤ 1e10`（DL16 Plus 在 v1 同样按此普通版上限校验）；
+     - Buffer 模式不开 RLE：`samples × 启用通道数 ≤ 1e9` 且 `samples ≤ 62.5M`（v1.5）；Buffer 模式开 RLE：`samples × 启用通道数 ≤ 1e10`（DL16 Plus 在 v1 同样按此普通版上限校验）；
      - 落盘预算 `samples × 2 ≤ --max-bytes`，且采集内存预算（`REQ-ARCH-06`）`≤ --max-bytes`（超限时返回 `EXCEEDS_MAX_BYTES`）；
      - 档位与模式、通道数匹配（见 4.6）。
 5. **`stats --in <bin-path> [--channels <list>] [--glitch-max-samples <n>=1] [--no-verify] [--json]`**：`--channels` 默认取 `.meta.json` 的 `enabled_channels`（请求未启用通道返回退出码 `2`）。逐通道输出 `edges`、`idle_level`（首个采样的电平）、`freq_hz_median`、`duty_pct_median`、`high_ns: {"min": …, "max": …}`、`low_ns: {"min": …, "max": …}`，以及 `glitches`（脉宽 `≤ n` 个采样的完整脉冲个数）。仅统计两个相邻跳变沿之间的完整脉冲（忽略首尾截断的半脉冲）；同向边沿数 `< 2`（无完整周期）时 `freq_hz_median` 与 `duty_pct_median` 输出 `null`；无完整高/低脉冲时 `high_ns`/`low_ns` 输出 `null`。
@@ -282,7 +284,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 [VALIDATE] ──非法或超预算──► EXIT 2（不打开 USB）
    │ 预分配通道位缓冲、传输池与 1 MiB 转置分块缓冲
 [OPEN] open + claim(0) ──失败──► EXIT 3
-   │ 0x81 → 0x87 1（严禁发 0x87 0）→ drain → 0x10 识别型号与 FPGA≥115（不符 → EXIT 3）
+   │ drain → 0x81 → 0x87 0 → 0x87 1 → drain → 0x10 识别型号与 FPGA≥115（不符 → EXIT 3）→ drain
    │ 启动 libusb 异步事件线程
    ▼ ══════════ 进入 SealGuard（seal_allocator()，零堆分配热路径） ══════════
 [CONFIGURE] 0x11 → sleep 30ms → 0x12 ──应答 ≠ 3──► ABORT → EXIT 5 (DEVICE_NACK)
@@ -291,11 +293,11 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
    ├─ SIGINT / SIGTERM ──────► ABORT → EXIT 7 (INTERRUPTED)
    └─ USB error ─────────────► ABORT → EXIT 5 (USB_IO)
 [READOUT] order=3（记录 skip_bits / overflow）→ order=1*（RLE 展开 + 流式丢弃 skip_bits/8 整字节）→ order=6
-          总超时 = max(2 s, (samples − pre) / rate + 3 × samples × 启用通道数 / 250e6 s)
+          总超时 = max(2 s, (samples − pre) / rate + 3 × samples / 20e6 s)
    ▲ ══════════ 离开 SealGuard（unseal_allocator()） ═══════════════════════
 [FINALIZE] STOP_CLEANUP → 比特级移位对齐（skip_bits & 7）→ 流式分块转置 + SHA-256 + 原子落盘 → [summary] → EXIT 0
 ```
-注：`[READOUT]` 总超时公式中的 `250e6` 来自上游 `pv/thread/thread_work.cpp:L89-L96`（上游按该每秒 USB 吞吐常量估算读取传输池大小）。
+注：`[READOUT]` 总超时公式中的 `20e6` 为 Gate 2 实测读出速率（约 20.5e6 行/s，与启用通道数无关，见 `DL16_PROTOCOL.md` §12）；v1.4 及以前沿用上游 `pv/thread/thread_work.cpp:L89-L96` 的 `250e6` 字节/s 常量，少通道时低估约 10 倍。
 
 `[HIL-VERIFY]` 等待触发期间设备周期性发送 `order=5` 的推论依据是 `thread_work.cpp:L160,L361-L372,L414-L419`（上游超过约 2 s 收不到有效帧即报"应答超时"，说明等待触发期间设备必有周期心跳帧）。抓包确认 `order=5` 周期与 `order=3`/`order=6` 顺序。
 
@@ -319,11 +321,11 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 
 | 需求编号 | 级别 | 条款 |
 | :--- | :--- | :--- |
-| `REQ-HAL-01` | `MUST` | 所有退出路径都通过 RAII 执行 `ABORT_AND_FLUSH`：`0x15` 停止 → 等 `order=4 [payload[2]==0x15]`（最多 200 ms）→ 取消全部在途传输，并在 1 s 内等它们全部回调完成 → 排空 IN 端点（每次同步读 50 ms，遇空包即停，最多 1000 次，与上游 `thread_work.cpp:L489-L497` 一致）→ release / close。整个流程必须有总时长上限（≤ 3 s）。**`open` 握手与清理流程均严禁发 `0x87 0`**：它会停掉 PWM，而 HIL 依赖跨进程采集期间 PWM 持续输出。只有 `reset` 子命令才关闭 PWM 并让 FPGA 休眠（`DL16_PROTOCOL.md` 5.3 与第 8 节）。 |
+| `REQ-HAL-01` | `MUST` | 所有退出路径都通过 RAII 执行 `ABORT_AND_FLUSH`：`0x15` 停止 → 等 `order=4 [payload[2]==0x15]`（最多 200 ms）→ 取消全部在途传输，并在 1 s 内等它们全部回调完成 → 排空 IN 端点（每次同步读 50 ms，遇空包即停，最多 1000 次，与上游 `thread_work.cpp:L489-L497` 一致）→ release / close。整个流程必须有总时长上限（≤ 3 s）。**清理流程不发 `0x87 0` 与 `0x18`**，FPGA 保持唤醒；`open` 握手按上游发 `0x87 0` → `0x87 1`（已唤醒的 FPGA 不回应 `0x10`；实测不影响 PWM，`DL16_PROTOCOL.md` §5.3、§12）。只有 `reset` 子命令才关闭 PWM 并让 FPGA 休眠。 |
 | `REQ-HAL-02` | `MUST` | 触发超时之后，紧接着的下一次 `capture` **不需要插拔、也不需要执行 `reset`** 就能成功（HIL-05）。 |
 | `REQ-HAL-03` | `MUST` | 采集期间使用异步 `libusb_transfer` 传输池（Buffer 模式 ≥ 16 个、Stream 模式 ≥ 32 个，每个 ≥ 16 KiB；上游为 40 × 16 KiB，见 `usb_base.h:L20-L22`），由独立的事件线程调用 `libusb_handle_events_timeout_completed`。 |
 | `REQ-HAL-04` | `MUST` | 任何 USB 操作都要设置显式的非零超时：控制和指令帧 100 ms，同步批量读 50 ms，异步批量读 500–1200 ms。 |
-| `REQ-HAL-05` | `MUST` | 提供 `packaging/99-atk-dl16.rules`，匹配 `ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="ffcc"`，并设置 `TAG+="uaccess"`。 |
+| `REQ-HAL-05` | `MUST` | 提供 `packaging/70-atk-dl16.rules`，匹配 `ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="ffcc"`，并设置 `TAG+="uaccess"`。文件编号必须小于 73：systemd 的 `73-seat-late.rules` 只给此时已带 `uaccess` 标签的设备授予 ACL，编号 99 的规则打标签太晚，不生效（2026-12-02 实测）。 |
 | `REQ-HAL-06` | `MUST` | 进程内同一时间只打开一个设备；遇到 `LIBUSB_ERROR_BUSY` 映射为 `DEVICE_BUSY`（退出码 3），`hint` 提示关闭 ATK-Logic GUI。 |
 
 ---
@@ -335,7 +337,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 ### Gate 0：协议考古（只产出文档，不写 `src/`）
 - [x] `docs/DL16_PROTOCOL.md` 逐条复核第 4 节，补全字节级细节：`order=2` 应答的完整字段布局、MCU 应答布局、`order=6` 的 payload、CRC 码表。
 - [x] 列出全部 `[HIL-VERIFY]` 项，给每项设计抓包方法（在 GUI 上做对应操作，同时用 `usbmon` / Wireshark 抓包）。
-- [x] `packaging/99-atk-dl16.rules`，并用 `lsusb -d 1a86:ffcc` 验证能识别设备（2026-12-02：设备可识别，规则通过 `udevadm verify`；规则装到系统中需要 sudo，由用户执行）。
+- [x] `packaging/70-atk-dl16.rules`（原名 99-，2026-12-02 改名，原因见 `REQ-HAL-05`），并用 `lsusb -d 1a86:ffcc` 验证能识别设备（2026-12-02：设备可识别，规则通过 `udevadm verify`；规则装到系统中需要 sudo，由用户执行）。
 - [x] 编写抓包规程 `tests/replay/fixtures/README.md` 覆盖标准场景（list/连接、PWM 开关与 `kill -9` 保持验证、Buffer 无触发采集、Buffer 边沿触发采集、触发超时后停止、RLE 采集；真机录制的 `.frames` 与 CSV 参考文件可在具备硬件环境时补入）。
 
 ### Gate 1：离线实现与单测（不接硬件）
@@ -360,6 +362,18 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 | HIL-08 | 采集过程中发送 SIGINT | 退出码 7；紧接着执行 HIL-02 成功 |
 | HIL-09 | RLE：`capture --out /tmp/h9.bin --rate 20M --samples 100M --channels 0-15 --rle on --json`（默认 `--max-bytes 256MiB`），PWM0 = 1 kHz | 退出码 0；`rle_enabled == true`；`trigger_sample_index == 0`；CH0 统计结果正确 |
 
+**2026-12-02 首轮执行结果**（DL16 普通版，MCU 1.9 / FPGA 2.22；细节见 `DL16_PROTOCOL.md` §12）：
+
+| 用例 | 结果 | 说明 |
+| :--- | :---: | :--- |
+| HIL-01 | 通过 | `model=DL16`、`level=0`、`usb_path=1-2`（与 sysfs 一致） |
+| HIL-02 | **失败** | 设备不执行触发条件，总是立即触发，t=0 处无对应边沿（`0x12` 格式疑已变更） |
+| HIL-03 / 04 / 05 | 阻塞 | 依赖触发；HIL-04 的条件永远"满足"，无法超时 |
+| HIL-06 | 通过 | 10.000 MHz，占空比 52%（4 ns 分辨率），`triggered=false`，`trigger_sample_index=0` |
+| HIL-07 | 通过 | 8 类非法参数均退出 2，`libusb_open` / 批量传输调用 0 次（`LD_PRELOAD` 计数代替 usbmon） |
+| HIL-08 | 通过 | SIGINT 后约 1.86 s 退出 7、无残留文件；随后的采集成功（因触发不可用，以不带触发的采集代替 HIL-02） |
+| HIL-09 | 通过 | 100M 点 RLE，CH0 1 kHz / 50%，高低电平各 500000 ns |
+
 ### Gate 3：Stream 模式与导出
 - [ ] Stream 模式 3 通道 @ 100 MHz 连续采集 1 s（`100M` 点）不丢包；16 通道 @ 20 MHz 连续采集 1 s 同样不丢包；ASan 零报错。
 - [ ] 人为制造超带宽或超容，返回退出码 5 `STREAM_OVERFLOW`。
@@ -374,7 +388,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 | :--- | :--- | :---: |
 | 协议真实性 | `src/proto/` 中每个常量都能在 `DL16_PROTOCOL.md` 查到出处；`provisional.hpp` 在 Gate 2 之后为空 | `[ ]` |
 | 设备安全 | 代码中不存在 Bootloader 和固件升级指令（`REQ-PROTO-07`） | `[ ]` |
-| 依赖纯净 | `ldd atk-cli` 只依赖 libusb 和 libc / libstdc++ | `[ ]` |
+| 依赖纯净 | `ldd atk-cli` 只依赖 libusb 和 libc / libstdc++ | `[x]` 2026-12-02 release：`readelf -d` 直接依赖为 libusb-1.0、libstdc++、libm、libgcc_s、libc（后三者为工具链运行时）；`ldd` 中的 libudev 由 libusb 间接引入 |
 | 输出契约 | `--json` 时 `stdout` 中只有一个 JSON 对象（有测试断言） | `[ ]` |
 | 内存与边界 | `SealGuard` 采集热路径内没有任何堆分配；流式转置不分配全量 `u16` 缓冲；RLE 和帧解析能抵御畸形输入 | `[ ]` |
 | 超时与清理 | 超时、SIGINT、USB 错误三条路径都执行了 `ABORT_AND_FLUSH`，并且下一次采集正常 | `[ ]` |
@@ -392,6 +406,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 ---
 
 ## 附录 A：待决问题与已决记录
-1. `[HIL-VERIFY]` 汇总：见 `docs/DL16_PROTOCOL.md` 第 11 节（V1–V12）。其中 V6、V7（`0x87` 和 `kill -9` 进程退出对 PWM 的影响）决定 HIL 夹具是否需要启用 `--pwm0`/`--pwm1` 同进程备选方案，必须在 Gate 2 之前确认。阈值默认值暂定 `1.6 V`（对应上游 3.3V CMOS 预设），在 Gate 2 确认。
+1. `[HIL-VERIFY]` 汇总：见 `docs/DL16_PROTOCOL.md` 第 11 节（V1–V12），实测结论见第 12 节。V6、V7、V9、V11 已在 Gate 2 实测确认（2026-12-02）；V1、V2 部分确认。阈值默认值暂定 `1.6 V`（对应上游 3.3V CMOS 预设），在 Gate 2 确认。
 2. 已决（v1.2）：summary 默认不输出；设备选择用 USB 端口路径；Stream 超限时报错退出。
+4. 已决（v1.5）：握手发 `0x87 0` → `0x87 1`（与上游一致），清理流程不发 `0x87 0`；不需要 `capture --pwm0/--pwm1`。
 3. 已决（v1.4）：流式分块转置落盘（取消全量 `u16` 内存缓冲），`SealGuard` 仅包裹采集热路径；DL16 Plus（`level==1`）允许按普通版上限采集；`--channels` 默认 `0-15`、`--trigger` 默认 `none`，无触发时 `trigger_sample_index` 固定为 `0`。

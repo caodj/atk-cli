@@ -1,13 +1,18 @@
 #include "capture/capture.hpp"
+#include "capture/device_ops.hpp"
 #include "cli/app.hpp"
 #include "cli/app_internal.hpp"
 #include "cli/exit_code.hpp"
 #include "cli/json_writer.hpp"
 #include "cli/parse.hpp"
 #include "proto/codec.hpp"
+#include "proto/constants.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <optional>
 #include <span>
@@ -102,6 +107,11 @@ void write_list_text(const OutputConfig& out_cfg, std::span<const ListedDevice> 
         line.append(dev.model);
         line.append(" accessible=");
         line.append(dev.accessible ? "true" : "false");
+        if (!dev.accessible && !dev.reason.empty()) {
+            line.append(" reason=\"");
+            line.append(dev.reason);
+            line.append("\"");
+        }
         line.append("\n");
         write_text(line, out_cfg.out);
     }
@@ -367,6 +377,99 @@ parse_list_args(std::span<const std::string_view> args, OutputConfig& out_cfg) n
     return {};
 }
 
+
+// 已通过 validate_pwm_args 校验的 0x17 载荷及量化后的实际输出（SPEC §4.7）。
+struct PwmPlan {
+    std::array<std::uint8_t, proto::k_pwm_enable_payload_len> bytes{};
+    std::size_t length{0U};
+    double actual_freq_hz{0.0};
+    double actual_duty_pct{0.0};
+
+    [[nodiscard]] std::span<const std::uint8_t> payload() const noexcept {
+        return std::span<const std::uint8_t>{bytes}.first(length);
+    }
+};
+
+[[nodiscard]] PwmPlan plan_pwm(const ParsedPwmArgs& parsed) noexcept {
+    PwmPlan plan{};
+    if (parsed.enable_flag) {
+        const auto encoded =
+            proto::encode_pwm_enable(parsed.channel, parsed.freq_hz, parsed.duty_micro_pct);
+        if (!encoded.has_value()) {
+            std::abort(); // validate_pwm_args 已保证可编码
+        }
+        plan.bytes = encoded->payload;
+        plan.length = encoded->payload.size();
+        plan.actual_freq_hz = encoded->actual_freq_hz;
+        plan.actual_duty_pct = encoded->actual_duty_pct;
+        return plan;
+    }
+    const auto encoded = proto::encode_pwm_disable(parsed.channel);
+    if (!encoded.has_value()) {
+        std::abort();
+    }
+    std::ranges::copy(*encoded, plan.bytes.begin());
+    plan.length = encoded->size();
+    return plan;
+}
+
+void write_pwm_result(const OutputConfig& out_cfg, const capture::DeviceIdentity& device,
+                      const ParsedPwmArgs& parsed, const PwmPlan& plan) noexcept {
+    if (!out_cfg.json) {
+        std::string line{"pwm"};
+        append_uint(line, parsed.channel);
+        if (parsed.enable_flag) {
+            line.append(" enabled: ");
+            append_double(line, plan.actual_freq_hz);
+            line.append(" Hz, duty ");
+            append_double(line, plan.actual_duty_pct);
+            line.append(" %\n");
+        } else {
+            line.append(" disabled\n");
+        }
+        write_text(line, out_cfg.out);
+        return;
+    }
+    JsonWriter writer{out_cfg.out};
+    writer.begin_object();
+    writer.field_string("schema_version", "1.0");
+    writer.field_bool("ok", true);
+    writer.field_string("command", "pwm");
+    write_device_json(writer, device);
+    writer.key("pwm");
+    writer.begin_object();
+    writer.field_uint("ch", parsed.channel);
+    writer.field_bool("enabled", parsed.enable_flag);
+    if (parsed.enable_flag) {
+        writer.field_uint("freq_hz", parsed.freq_hz);
+        writer.field_double("actual_freq_hz", plan.actual_freq_hz);
+        writer.field_double("actual_duty_pct", plan.actual_duty_pct);
+    }
+    writer.end_object();
+    writer.end_object();
+    writer.newline();
+}
+
+void write_reset_result(const OutputConfig& out_cfg, const capture::DeviceIdentity& device,
+                        bool usb_reset) noexcept {
+    if (!out_cfg.json) {
+        std::string line{"reset done: "};
+        line.append(device.usb_path_view());
+        line.append(usb_reset ? " (with USB reset)\n" : "\n");
+        write_text(line, out_cfg.out);
+        return;
+    }
+    JsonWriter writer{out_cfg.out};
+    writer.begin_object();
+    writer.field_string("schema_version", "1.0");
+    writer.field_bool("ok", true);
+    writer.field_string("command", "reset");
+    write_device_json(writer, device);
+    writer.field_bool("usb_reset", usb_reset);
+    writer.end_object();
+    writer.newline();
+}
+
 } // namespace
 
 ExitCode run_list_command(std::span<const std::string_view> args, const CliContext& ctx) noexcept {
@@ -424,7 +527,6 @@ ExitCode run_reset_command(std::span<const std::string_view> args, const CliCont
         return parse_res.error().exit_code();
     }
 
-    static_cast<void>(parsed.usb_reset);
     log_line(parsed.output, LogLevel::info, "reset: opening USB device");
     const auto session = ctx.factory->open_usb(parsed.device_path);
     if (!session.has_value()) {
@@ -432,11 +534,14 @@ ExitCode run_reset_command(std::span<const std::string_view> args, const CliCont
         return session.error().exit_code();
     }
 
-    const auto no_backend =
-        make_error(ErrorCode::no_device, "reset requires USB backend (deferred to Gate 2)",
-                   "USB backend arrives in Gate 2");
-    emit_error(parsed.output, "reset", no_backend);
-    return ExitCode::no_device;
+    const auto identity =
+        capture::reset_device(*session->transport, *session->clock, parsed.usb_reset);
+    if (!identity.has_value()) {
+        emit_error(parsed.output, "reset", identity.error());
+        return identity.error().exit_code();
+    }
+    write_reset_result(parsed.output, *identity, parsed.usb_reset);
+    return ExitCode::ok;
 }
 
 ExitCode run_pwm_command(std::span<const std::string_view> args, const CliContext& ctx) noexcept {
@@ -469,11 +574,14 @@ ExitCode run_pwm_command(std::span<const std::string_view> args, const CliContex
         return session.error().exit_code();
     }
 
-    const auto no_backend =
-        make_error(ErrorCode::no_device, "pwm requires USB backend (deferred to Gate 2)",
-                   "USB backend arrives in Gate 2");
-    emit_error(parsed.output, "pwm", no_backend);
-    return ExitCode::no_device;
+    const PwmPlan plan = plan_pwm(parsed);
+    const auto identity = capture::apply_pwm(*session->transport, *session->clock, plan.payload());
+    if (!identity.has_value()) {
+        emit_error(parsed.output, "pwm", identity.error());
+        return identity.error().exit_code();
+    }
+    write_pwm_result(parsed.output, *identity, parsed, plan);
+    return ExitCode::ok;
 }
 
 } // namespace atk::cli::detail

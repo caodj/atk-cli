@@ -9,7 +9,8 @@
 // - REQ-CLI-04 经由 CLI 可达的全部正例与反例（SI/二进制后缀、小数余数、时间单位、
 //   负时间、--duration 整除校验）；
 // - list / reset / pwm 全部非法参数（含 PWM 4.7 越界与量化 high==0 / high>=period）
-//   返回退出码 2 且绝不打开设备；合法参数下 list 返回 0 空列表，reset/pwm 返回 3 NO_DEVICE。
+//   返回退出码 2 且绝不打开设备；合法参数下 list 返回 0 空列表，reset/pwm 返回 3 NO_DEVICE
+//   （SpyTransportFactory 以离线桩替代 USB，单测不接触真机）。
 // ============================================================================
 
 #include "capture/capture.hpp"
@@ -61,10 +62,14 @@ class SpyTransportFactory final : public atk::cli::TransportFactory {
     std::size_t open_replay_calls{0U};
     std::size_t list_devices_calls{0U};
 
+    // 单测绝不接触真机：USB 打开一律返回 NO_DEVICE（与无设备时的真实工厂一致）。
     [[nodiscard]] std::expected<atk::cli::TransportSession, atk::capture::CaptureError>
     open_usb(std::string_view device_path) noexcept override {
+        static_cast<void>(device_path);
         ++open_usb_calls;
-        return fallback_.open_usb(device_path);
+        atk::capture::CaptureError err{};
+        err.code = atk::cli::ErrorCode::no_device;
+        return std::unexpected(err);
     }
 
     [[nodiscard]] std::expected<atk::cli::TransportSession, atk::capture::CaptureError>
@@ -76,7 +81,7 @@ class SpyTransportFactory final : public atk::cli::TransportFactory {
     [[nodiscard]] std::expected<std::vector<atk::cli::ListedDevice>, atk::capture::CaptureError>
     list_devices() noexcept override {
         ++list_devices_calls;
-        return fallback_.list_devices();
+        return std::vector<atk::cli::ListedDevice>{};
     }
 
   private:
@@ -457,8 +462,8 @@ void test_cli_units_and_duration_rules() {
     atk::test::check(si_ok.exit_code == atk::cli::ExitCode::no_device && si_ok.open_usb_calls == 1U,
                      "SI + binary suffixes pass validation and reach open_usb");
     assert_single_json_line(si_ok.out_text);
-    atk::test::check(si_ok.out_text.contains("\"NO_DEVICE\"") && si_ok.out_text.contains("Gate 2"),
-                     "no-replay Gate 1 returns NO_DEVICE with Gate 2 hint");
+    atk::test::check(si_ok.out_text.contains("\"NO_DEVICE\""),
+                     "capture without a reachable device returns NO_DEVICE");
 
     const auto dur_ok =
         invoke_cmdline("capture --out /tmp/x.bin --rate 20M --duration 5us --max-bytes 10M --json");

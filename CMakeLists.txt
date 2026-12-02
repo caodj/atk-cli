@@ -105,14 +105,26 @@ add_library(atk_proto STATIC
 atk_configure_target(atk_proto)
 target_include_directories(atk_proto PUBLIC ${PROJECT_SOURCE_DIR}/src)
 
-# [L2] HAL 抽象传输与离线回放（Gate 1 无 libusb 代码）
+# [L2] HAL 抽象传输、离线回放与 USB 路径格式化（不依赖 libusb）
 add_library(atk_hal STATIC
     src/hal/clock.cpp
     src/hal/replay_transport.cpp
+    src/hal/usb_path.cpp
 )
 atk_configure_target(atk_hal)
 target_include_directories(atk_hal PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(atk_hal PUBLIC atk_proto atk_core)
+
+# [L2] libusb-1.0 真机传输（REQ-ARCH-03 唯一外部依赖，系统包动态链接）
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0>=1.0.16)
+find_package(Threads REQUIRED)
+add_library(atk_hal_usb STATIC
+    src/hal/usb_transport.cpp
+)
+atk_configure_target(atk_hal_usb)
+target_include_directories(atk_hal_usb PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(atk_hal_usb PUBLIC atk_hal PRIVATE PkgConfig::LIBUSB Threads::Threads)
 
 # [L6] CLI 参数解析与 JSON 输出工具库
 add_library(atk_cli_lib STATIC
@@ -144,6 +156,8 @@ target_link_libraries(atk_analyze PUBLIC atk_storage atk_proto atk_cli_lib atk_c
 # [L3] Buffer / Stream 采集状态机与内存预算
 add_library(atk_capture STATIC
     src/capture/capture.cpp
+    src/capture/link.cpp
+    src/capture/device_ops.cpp
 )
 atk_configure_target(atk_capture)
 target_include_directories(atk_capture PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -158,7 +172,7 @@ add_library(atk_cli_app STATIC
 )
 atk_configure_target(atk_cli_app)
 target_include_directories(atk_cli_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(atk_cli_app PUBLIC atk_analyze atk_capture atk_hal atk_storage atk_proto atk_cli_lib atk_core)
+target_link_libraries(atk_cli_app PUBLIC atk_analyze atk_capture atk_hal_usb atk_hal atk_storage atk_proto atk_cli_lib atk_core)
 
 # [L6] CLI 可执行文件
 add_executable(atk-cli

@@ -111,11 +111,12 @@ assert_single_json_stdout("${out}" "list --json")
 string(JSON sv GET "${out}" schema_version)
 string(JSON ok GET "${out}" ok)
 string(JSON cmd GET "${out}" command)
-string(JSON devs_len LENGTH "${out}" devices)
+string(JSON devs_type TYPE "${out}" devices)
 assert_eq("${sv}" "1.0" "list schema_version")
 assert_eq("${ok}" "ON" "list ok")
 assert_eq("${cmd}" "list" "list command")
-assert_eq("${devs_len}" "0" "list devices empty in Gate 1")
+# 开发机可能接着真机：只断言结构，不断言设备数（list 握手的 0x87 0 → 0x87 1 不影响 PWM，见 DL16_PROTOCOL.md §12）
+assert_eq("${devs_type}" "ARRAY" "list devices is an array")
 assert_contains("${err}" "[info]" "list --log-level info writes log to stderr")
 
 # list 非 JSON 模式：人类可读 stdout，空 stderr
@@ -132,10 +133,10 @@ assert_eq("${rc}" "2" "capture invalid rate text exit 2")
 assert_eq("${out}" "" "capture non-json error stdout empty")
 assert_contains("${err}" "UNSUPPORTED_RATE" "capture non-json error written to stderr")
 
-# JSON 失败模式（缺 USB 后端 -> 3 NO_DEVICE）
-execute_process(COMMAND "${BIN}" capture --out "${WORK_DIR}/nousb.bin" --rate 20M --samples 100 --json
+# JSON 失败模式（不存在的 USB 路径 -> 3 NO_DEVICE；只枚举描述符，不打开任何设备）
+execute_process(COMMAND "${BIN}" capture --out "${WORK_DIR}/nousb.bin" --rate 20M --samples 100 --device 99-99 --json
     RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
-assert_eq("${rc}" "3" "capture without replay exit 3")
+assert_eq("${rc}" "3" "capture on missing usb path exit 3")
 assert_single_json_stdout("${out}" "capture no-device json")
 string(JSON sv GET "${out}" schema_version)
 string(JSON ok GET "${out}" ok)
@@ -166,14 +167,14 @@ execute_process(COMMAND "${BIN}" pwm --ch 0 --freq 20M --duty 1 --enable --json
 assert_eq("${rc}" "2" "pwm quantisation reject exit 2")
 assert_single_json_stdout("${out}" "pwm reject json")
 
-execute_process(COMMAND "${BIN}" pwm --ch 0 --freq 100k --duty 30 --enable --json
+execute_process(COMMAND "${BIN}" pwm --ch 0 --freq 100k --duty 30 --enable --device 99-99 --json
     RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
-assert_eq("${rc}" "3" "pwm valid Gate 1 exit 3")
+assert_eq("${rc}" "3" "pwm on missing usb path exit 3")
 assert_single_json_stdout("${out}" "pwm no_device json")
 
-execute_process(COMMAND "${BIN}" reset --usb-reset --json
+execute_process(COMMAND "${BIN}" reset --usb-reset --device 99-99 --json
     RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
-assert_eq("${rc}" "3" "reset valid Gate 1 exit 3")
+assert_eq("${rc}" "3" "reset on missing usb path exit 3")
 assert_single_json_stdout("${out}" "reset no_device json")
 
 # ----------------------------------------------------------------------------

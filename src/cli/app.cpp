@@ -5,7 +5,9 @@
 #include "cli/exit_code.hpp"
 #include "cli/json_writer.hpp"
 #include "hal/clock.hpp"
+#include "capture/device_ops.hpp"
 #include "hal/replay_transport.hpp"
+#include "hal/usb_transport.hpp"
 
 #include <algorithm>
 #include <array>
@@ -123,6 +125,62 @@ constexpr std::string_view k_export_help =
                                         "see docs/SPEC.md section 8 for gate schedule");
     detail::emit_error(out_cfg, command, err);
     return ExitCode::invalid_args;
+}
+
+
+// SPEC §5.2 第 0 条：单台设备可省略 --device；多台未指定返回 AMBIGUOUS_DEVICE 并列出候选。
+[[nodiscard]] std::expected<std::string, capture::CaptureError>
+resolve_usb_path(std::span<const hal::UsbDeviceEntry> entries,
+                 std::string_view device_path) noexcept {
+    std::string candidates{"available usb paths:"};
+    for (const hal::UsbDeviceEntry& entry : entries) {
+        candidates.append(" ");
+        candidates.append(entry.usb_path);
+        if (!device_path.empty() && entry.usb_path == device_path) {
+            return entry.usb_path;
+        }
+    }
+    if (entries.empty()) {
+        return std::unexpected(detail::make_error(
+            ErrorCode::no_device, "no ATK-DL16 (1a86:ffcc) device found",
+            "check the USB cable; run 'atk-cli list' to see connected devices"));
+    }
+    if (!device_path.empty()) {
+        std::string msg{"no ATK-DL16 at --device "};
+        msg.append(device_path);
+        return std::unexpected(detail::make_error(ErrorCode::no_device, msg, candidates));
+    }
+    if (entries.size() > 1U) {
+        return std::unexpected(detail::make_error(
+            ErrorCode::ambiguous_device, "multiple ATK-DL16 devices connected; pass --device",
+            candidates));
+    }
+    return entries.front().usb_path;
+}
+
+// list：逐台打开握手（0x87 0 → 0x87 1，不影响 PWM），失败时只标记 accessible=false。
+[[nodiscard]] ListedDevice probe_device(const hal::UsbDeviceEntry& entry) noexcept {
+    ListedDevice dev{};
+    dev.usb_path = entry.usb_path;
+    dev.bus = entry.bus;
+    dev.address = entry.address;
+
+    hal::SteadyClock clock{};
+    hal::UsbTransport transport{entry.usb_path};
+    const auto identity = capture::identify_device(transport, clock);
+    dev.usb_serial = std::string{transport.usb_serial()};
+    if (!identity.has_value()) {
+        dev.accessible = false;
+        dev.reason = std::string{identity.error().message_view()};
+        return dev;
+    }
+    dev.accessible = true;
+    dev.model = std::string{identity->model_view()};
+    dev.level = identity->level;
+    dev.mcu_fw = std::string{identity->mcu_fw_view()};
+    dev.fpga_fw = std::string{identity->fpga_fw_view()};
+    dev.usb_speed = std::string{identity->usb_speed_view()};
+    return dev;
 }
 
 } // namespace
@@ -299,15 +357,37 @@ void append_double(std::string& dst, double value) noexcept {
     }
 }
 
+void write_device_json(JsonWriter& writer, const capture::DeviceIdentity& device) noexcept {
+    writer.key("device");
+    writer.begin_object();
+    writer.field_string("model", device.model_view());
+    writer.field_uint("level", device.level);
+    writer.field_string("mcu_fw", device.mcu_fw_view());
+    writer.field_string("fpga_fw", device.fpga_fw_view());
+    writer.field_string("usb", device.usb_speed_view());
+    writer.field_string("usb_path", device.usb_path_view());
+    writer.end_object();
+}
+
 } // namespace detail
 
 std::expected<TransportSession, capture::CaptureError>
 DefaultTransportFactory::open_usb(std::string_view device_path) noexcept {
-    static_cast<void>(device_path);
-    return std::unexpected(detail::make_error(
-        ErrorCode::no_device, "USB device backend is not available in Gate 1",
-        "USB backend arrives in Gate 2; use 'atk-cli capture --replay <file.frames>' for offline "
-        "replay"));
+    const auto entries = hal::enumerate_usb_devices();
+    if (!entries.has_value()) {
+        return std::unexpected(
+            detail::make_error(ErrorCode::usb_io, "failed to enumerate USB devices"));
+    }
+    const auto resolved = resolve_usb_path(*entries, device_path);
+    if (!resolved.has_value()) {
+        return std::unexpected(resolved.error());
+    }
+    auto clock = std::make_unique<hal::SteadyClock>();
+    auto transport = std::make_unique<hal::UsbTransport>(*resolved);
+    return TransportSession{
+        .clock = std::move(clock),
+        .transport = std::move(transport),
+    };
 }
 
 std::expected<TransportSession, capture::CaptureError>
@@ -342,8 +422,17 @@ DefaultTransportFactory::open_replay(std::string_view replay_path) noexcept {
 
 std::expected<std::vector<ListedDevice>, capture::CaptureError>
 DefaultTransportFactory::list_devices() noexcept {
-    // Gate 1 无 USB 后端：返回空设备列表（SPEC §5.2：无设备不是错误，退出码 0）。
-    return std::vector<ListedDevice>{};
+    const auto entries = hal::enumerate_usb_devices();
+    if (!entries.has_value()) {
+        return std::unexpected(
+            detail::make_error(ErrorCode::usb_io, "failed to enumerate USB devices"));
+    }
+    std::vector<ListedDevice> devices;
+    devices.reserve(entries->size());
+    for (const hal::UsbDeviceEntry& entry : *entries) {
+        devices.push_back(probe_device(entry));
+    }
+    return devices;
 }
 
 ExitCode run_cli(std::span<const std::string_view> args, const CliContext& ctx) noexcept {

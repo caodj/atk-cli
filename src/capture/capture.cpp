@@ -1,5 +1,7 @@
 #include "capture/capture.hpp"
 
+#include "capture/link.hpp"
+
 #include "cli/exit_code.hpp"
 #include "core/alloc_guard.hpp"
 #include "core/sys_posix.hpp"
@@ -29,75 +31,21 @@
 namespace atk::capture {
 namespace {
 
-constexpr std::uint32_t k_cmd_timeout_ms = 100U;            // REQ-HAL-04
-constexpr std::uint32_t k_sync_read_timeout_ms = 50U;       // REQ-HAL-04
 constexpr std::uint32_t k_async_step_timeout_ms = 500U;     // REQ-HAL-04
-constexpr std::size_t k_max_drain_reads = 1000U;            // REQ-HAL-01
-constexpr std::size_t k_max_handshake_reads = 16U;
 constexpr std::uint64_t k_max_acq_reads = 100'000'000ULL;
 constexpr std::uint64_t k_stop_ack_timeout_us = 200'000ULL; // REQ-HAL-01 (200 ms)
 constexpr std::uint64_t k_cleanup_max_us = 3'000'000ULL;    // REQ-HAL-01 (3 s)
 constexpr std::uint64_t k_stream_gap_timeout_us = 2'000'000ULL;
 
-template <std::size_t Capacity>
-std::size_t copy_text(std::array<char, Capacity>& dst, std::string_view src) noexcept {
-    const std::size_t count = std::min(src.size(), Capacity);
-    std::ranges::copy(src.substr(0U, count), dst.begin());
-    return count;
-}
-
-[[nodiscard]] CaptureError make_error(cli::ErrorCode code, std::string_view message,
-                                      std::string_view hint = {}) noexcept {
-    CaptureError err{};
-    err.code = code;
-    err.message_len = copy_text(err.message, message);
-    const std::string_view eff_hint = hint.empty() ? cli::default_error_hint(code) : hint;
-    err.hint_len = copy_text(err.hint, eff_hint);
-    return err;
-}
-
-[[nodiscard]] CaptureError map_hal_error(hal::HalError err, const hal::Transport& transport,
-                                         std::string_view fallback_msg) noexcept {
-    const std::string_view detail = transport.last_error_detail();
-    const std::string_view msg = detail.empty() ? fallback_msg : detail;
-    switch (err) {
-    case hal::HalError::no_device:
-        return make_error(cli::ErrorCode::no_device, msg);
-    case hal::HalError::device_busy:
-        return make_error(cli::ErrorCode::device_busy, msg);
-    case hal::HalError::access_denied:
-        return make_error(cli::ErrorCode::access_denied, msg);
-    case hal::HalError::replay_parse_error:
-        return make_error(cli::ErrorCode::invalid_args, msg);
-    case hal::HalError::replay_mismatch:
-        return make_error(cli::ErrorCode::usb_io,
-                          detail.empty() ? "replay mismatch on transport" : detail);
-    case hal::HalError::timeout:
-    case hal::HalError::io_error:
-    case hal::HalError::not_open:
-    case hal::HalError::buffer_too_small:
-        return make_error(cli::ErrorCode::usb_io, msg);
-    }
-    return make_error(cli::ErrorCode::internal, msg);
-}
-
-[[nodiscard]] std::size_t format_dotted_version(std::uint8_t major_ver, std::uint8_t minor_ver,
-                                                std::span<char> out) noexcept {
-    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    auto* begin = out.data();
-    auto* end = out.data() + out.size();
-    const auto first = std::to_chars(begin, end, static_cast<unsigned>(major_ver));
-    if (first.ec != std::errc{} || first.ptr >= end) {
-        return 0U;
-    }
-    *first.ptr = '.';
-    const auto second = std::to_chars(first.ptr + 1, end, static_cast<unsigned>(minor_ver));
-    if (second.ec != std::errc{}) {
-        return 0U;
-    }
-    return static_cast<std::size_t>(second.ptr - begin);
-    // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-}
+using detail::copy_text;
+using detail::feed_in_transfer;
+using detail::k_max_drain_reads;
+using detail::k_sync_read_timeout_ms;
+using detail::make_error;
+using detail::map_hal_error;
+using detail::perform_handshake;
+using detail::read_and_dispatch;
+using detail::send_fpga_cmd;
 
 void format_rate_hint(proto::CaptureMode mode, std::uint8_t channel_count,
                       CaptureError& err) noexcept {
@@ -121,20 +69,14 @@ void format_rate_hint(proto::CaptureMode mode, std::uint8_t channel_count,
 }
 
 struct CaptureBuffers {
+    detail::LinkBuffers link;
     std::vector<std::uint8_t> channel_pool;
-    std::vector<std::uint8_t> rx_wire;
-    std::vector<std::uint8_t> rx_deinterleaved;
-    std::vector<std::uint8_t> parser_work;
     std::vector<std::uint16_t> transpose_chunk;
-    std::array<std::uint8_t, proto::k_mcu_frame_size> tx_mcu{};
-    std::array<std::uint8_t, proto::k_fpga_block_size> tx_fpga{};
 
     void allocate(const ValidatedCaptureConfig& config, proto::ChannelDataSink& sink) noexcept {
         const std::size_t per_ch = proto::channel_buffer_capacity(config.samples);
         channel_pool.resize(per_ch * static_cast<std::size_t>(config.enabled_channel_count));
-        rx_wire.resize(proto::k_async_transfer_size);
-        rx_deinterleaved.resize(proto::k_async_transfer_size);
-        parser_work.resize(proto::FrameParser::k_required_buffer_size);
+        link.allocate();
         transpose_chunk.resize(storage::k_transpose_chunk_samples);
 
         sink.reset();
@@ -148,208 +90,14 @@ struct CaptureBuffers {
     }
 };
 
-struct RuntimeContext {
+// 继承 LinkIo：链路工具函数可直接接收 RuntimeContext。
+struct RuntimeContext : detail::LinkIo {
     const ValidatedCaptureConfig* config{nullptr};
-    hal::Transport* transport{nullptr};
-    hal::Clock* clock{nullptr};
     CaptureBuffers* buffers{nullptr};
-    proto::FrameParser* parser{nullptr};
     proto::ChannelDataSink* sink{nullptr};
 };
 
-[[nodiscard]] std::expected<void, CaptureError>
-send_mcu_cmd(const RuntimeContext& ctx, std::uint8_t opcode,
-             std::span<const std::uint8_t> args) noexcept {
-    const auto build_res = proto::build_mcu_frame(opcode, args, ctx.buffers->tx_mcu);
-    if (!build_res.has_value()) {
-        return std::unexpected(make_error(cli::ErrorCode::internal, "failed to build MCU frame"));
-    }
-    const auto write_res = ctx.transport->write(ctx.buffers->tx_mcu, k_cmd_timeout_ms);
-    if (!write_res.has_value()) {
-        return std::unexpected(
-            map_hal_error(write_res.error(), *ctx.transport, "failed to write MCU command"));
-    }
-    return {};
-}
 
-[[nodiscard]] std::expected<void, CaptureError>
-send_fpga_cmd(const RuntimeContext& ctx, std::uint8_t opcode,
-              std::span<const std::uint8_t> payload) noexcept {
-    const auto build_res = proto::build_fpga_wire_frame(opcode, payload, ctx.buffers->tx_fpga);
-    if (!build_res.has_value()) {
-        return std::unexpected(make_error(cli::ErrorCode::internal, "failed to build FPGA frame"));
-    }
-    const auto write_res = ctx.transport->write(ctx.buffers->tx_fpga, k_cmd_timeout_ms);
-    if (!write_res.has_value()) {
-        return std::unexpected(
-            map_hal_error(write_res.error(), *ctx.transport, "failed to write FPGA command"));
-    }
-    return {};
-}
-
-template <typename Callback>
-[[nodiscard]] std::expected<void, CaptureError>
-feed_in_transfer(const RuntimeContext& ctx, std::size_t bytes_read,
-                 const Callback& on_frame) noexcept {
-    // 契约 B6：<=512 字节为 MCU 短包；513..2047 丢弃；>=2048 截断为 2048 倍数并反交织
-    if (bytes_read < proto::k_fpga_block_size) {
-        return {};
-    }
-    const std::size_t aligned_len =
-        (bytes_read / proto::k_fpga_block_size) * proto::k_fpga_block_size;
-    const auto src = std::span<const std::uint8_t>{ctx.buffers->rx_wire}.first(aligned_len);
-    const auto dst = std::span<std::uint8_t>{ctx.buffers->rx_deinterleaved}.first(aligned_len);
-    if (!proto::convert_to_pc(src, dst).has_value()) {
-        return std::unexpected(make_error(cli::ErrorCode::usb_io, "failed to de-interleave block"));
-    }
-    const auto parse_res = ctx.parser->feed(dst, on_frame);
-    if (!parse_res.has_value()) {
-        return std::unexpected(
-            make_error(cli::ErrorCode::usb_io, "corrupt upstream frame stream"));
-    }
-    return {};
-}
-
-template <typename Callback>
-[[nodiscard]] std::expected<void, CaptureError>
-read_and_dispatch(const RuntimeContext& ctx, std::uint32_t timeout_ms, std::string_view io_err_msg,
-                  const Callback& on_frame) noexcept {
-    const auto read_res = ctx.transport->read(ctx.buffers->rx_wire, timeout_ms);
-    if (core::interrupt_requested()) {
-        return std::unexpected(
-            make_error(cli::ErrorCode::interrupted, "capture interrupted by signal"));
-    }
-    if (!read_res.has_value()) {
-        if (read_res.error() == hal::HalError::timeout) {
-            return {};
-        }
-        return std::unexpected(map_hal_error(read_res.error(), *ctx.transport, io_err_msg));
-    }
-    return feed_in_transfer(ctx, *read_res, on_frame);
-}
-
-[[nodiscard]] std::expected<proto::McuVersionReply, CaptureError>
-handshake_mcu(const RuntimeContext& ctx) noexcept {
-    const auto send_ver = send_mcu_cmd(ctx, proto::k_mcu_op_version, {});
-    if (!send_ver.has_value()) {
-        return std::unexpected(send_ver.error());
-    }
-
-    const auto read_res = ctx.transport->read(ctx.buffers->rx_wire, k_sync_read_timeout_ms);
-    if (!read_res.has_value()) {
-        return std::unexpected(
-            map_hal_error(read_res.error(), *ctx.transport, "failed to read MCU version reply"));
-    }
-    const auto reply_span = std::span<const std::uint8_t>{ctx.buffers->rx_wire}.first(*read_res);
-    if (proto::is_mcu_bootloader_heuristic_packet(reply_span)) {
-        return std::unexpected(make_error(
-            cli::ErrorCode::no_device, "device appears to be in bootloader recovery state",
-            "recover firmware with official ATK-Logic GUI"));
-    }
-    const auto mcu_ver = proto::decode_mcu_version_reply(reply_span);
-    if (!mcu_ver.has_value() || mcu_ver->is_bootloader() || !mcu_ver->is_normal_app()) {
-        return std::unexpected(make_error(
-            cli::ErrorCode::no_device, "device MCU not in normal APP mode (or 0x62 bootloader)",
-            "recover firmware with official ATK-Logic GUI"));
-    }
-
-    // 契约 C2：仅发 0x87 1 唤醒 FPGA，严禁发 0x87 0，随后排空 IN 端点
-    const std::array<std::uint8_t, 1U> wake_arg = {proto::k_mcu_reset_active};
-    const auto send_wake = send_mcu_cmd(ctx, proto::k_mcu_op_reset_state, wake_arg);
-    if (!send_wake.has_value()) {
-        return std::unexpected(send_wake.error());
-    }
-    const auto drain_res = ctx.transport->drain(k_sync_read_timeout_ms, k_max_drain_reads);
-    if (!drain_res.has_value()) {
-        return std::unexpected(
-            map_hal_error(drain_res.error(), *ctx.transport, "failed to drain after 0x87 1"));
-    }
-    return *mcu_ver;
-}
-
-[[nodiscard]] std::expected<proto::DeviceInfoReply, CaptureError>
-validate_fpga_device_info(const proto::DeviceInfoReply& info) noexcept {
-    if (info.fpga_status != proto::k_fpga_status_ok ||
-        info.fpga_version < proto::k_fpga_min_version) {
-        return std::unexpected(make_error(
-            cli::ErrorCode::no_device, "FPGA status abnormal or version below 115",
-            "update/recover firmware with official ATK-Logic GUI"));
-    }
-    if (!info.is_supported_dl16()) {
-        return std::unexpected(
-            make_error(cli::ErrorCode::unknown_model, "device model does not match ATK-DL16"));
-    }
-    return info;
-}
-
-[[nodiscard]] std::expected<proto::DeviceInfoReply, CaptureError>
-handshake_fpga_info(const RuntimeContext& ctx) noexcept {
-    const auto send_info = send_fpga_cmd(ctx, proto::k_fpga_op_device_info, {});
-    if (!send_info.has_value()) {
-        return std::unexpected(send_info.error());
-    }
-
-    ctx.parser->reset();
-    bool got_order2 = false;
-    bool decode_failed = false;
-    proto::DeviceInfoReply info{};
-
-    const auto on_frame = [&](proto::UpstreamFrame frame) noexcept -> bool {
-        if (frame.order != proto::k_order_device_info) {
-            return true;
-        }
-        const auto decoded = proto::decode_order2_device_info(frame.payload);
-        if (!decoded.has_value()) {
-            decode_failed = true;
-            return false;
-        }
-        info = *decoded;
-        got_order2 = true;
-        return false;
-    };
-
-    for (std::size_t attempt = 0U; attempt < k_max_handshake_reads && !got_order2; ++attempt) {
-        const auto step_res =
-            read_and_dispatch(ctx, k_sync_read_timeout_ms, "failed to read FPGA device info", on_frame);
-        if (!step_res.has_value()) {
-            return std::unexpected(step_res.error());
-        }
-        if (decode_failed) {
-            return std::unexpected(make_error(cli::ErrorCode::no_device, "malformed order=2 frame"));
-        }
-    }
-
-    ctx.parser->reset();
-    if (!got_order2) {
-        return std::unexpected(
-            make_error(cli::ErrorCode::no_device, "timed out waiting for FPGA order=2 info"));
-    }
-    return validate_fpga_device_info(info);
-}
-
-[[nodiscard]] std::expected<DeviceIdentity, CaptureError>
-perform_handshake(const RuntimeContext& ctx) noexcept {
-    const auto mcu_ver = handshake_mcu(ctx);
-    if (!mcu_ver.has_value()) {
-        return std::unexpected(mcu_ver.error());
-    }
-    const auto fpga_info = handshake_fpga_info(ctx);
-    if (!fpga_info.has_value()) {
-        return std::unexpected(fpga_info.error());
-    }
-
-    DeviceIdentity id{};
-    id.model_len = copy_text(id.model, fpga_info->model_view());
-    id.level = mcu_ver->level;
-    id.mcu_fw_len = format_dotted_version(mcu_ver->ver_hi, mcu_ver->ver_lo, id.mcu_fw);
-    id.fpga_fw_len =
-        format_dotted_version(fpga_info->fpga_ver_hi, fpga_info->fpga_ver_lo, id.fpga_fw);
-    const std::string_view speed_text =
-        (fpga_info->usb_speed_code == proto::k_usb_speed_3_0) ? "3.0" : "2.0";
-    id.usb_speed_len = copy_text(id.usb_speed, speed_text);
-    id.usb_path_len = copy_text(id.usb_path, ctx.transport->device_usb_path());
-    return id;
-}
 
 struct AcquisitionOutcome {
     bool overflow{false};
@@ -490,8 +238,7 @@ run_buffer_loop(const RuntimeContext& ctx) noexcept {
     state.armed_start_us = ctx.clock->now_us();
     state.armed_timeout_us = static_cast<std::uint64_t>(ctx.config->timeout_ms) * 1000ULL;
     const double readout_s = proto::compute_readout_timeout_s(
-        ctx.config->samples, ctx.config->pre_trigger_depth, ctx.config->sample_rate_hz,
-        ctx.config->enabled_channel_count);
+        ctx.config->samples, ctx.config->pre_trigger_depth, ctx.config->sample_rate_hz);
     state.readout_timeout_us = static_cast<std::uint64_t>(std::ceil(readout_s * 1'000'000.0));
 
     const auto on_frame = [&](proto::UpstreamFrame frame) noexcept -> bool {
@@ -665,6 +412,24 @@ run_sealed_hot_path(const RuntimeContext& ctx, bool& needs_stop_cleanup) noexcep
     return run_stream_loop(ctx);
 }
 
+// 握手并启动异步传输池与事件线程（会分配内存，必须在 SealGuard 之前）；失败时关闭传输层。
+[[nodiscard]] std::expected<DeviceIdentity, CaptureError>
+handshake_and_prepare(const RuntimeContext& ctx) noexcept {
+    auto device_id = perform_handshake(ctx);
+    if (device_id.has_value()) {
+        const auto acq_start = ctx.transport->begin_acquisition();
+        if (!acq_start.has_value()) {
+            device_id = std::unexpected(map_hal_error(acq_start.error(), *ctx.transport,
+                                                      "failed to start USB transfer pool"));
+        }
+    }
+    if (!device_id.has_value()) {
+        const bool closed_ok = ctx.transport->close().has_value();
+        static_cast<void>(closed_ok);
+    }
+    return device_id;
+}
+
 [[nodiscard]] bool is_stop_ack_frame(proto::UpstreamFrame frame) noexcept {
     if (frame.order != proto::k_order_ack) {
         return false;
@@ -693,7 +458,7 @@ void wait_for_stop_ack(const RuntimeContext& ctx) noexcept {
         const std::uint64_t rem_ms = ((k_stop_ack_timeout_us - elapsed) + 999ULL) / 1000ULL;
         const auto step_ms = static_cast<std::uint32_t>(
             std::clamp<std::uint64_t>(rem_ms, 1ULL, k_sync_read_timeout_ms));
-        const auto read_res = ctx.transport->read(ctx.buffers->rx_wire, step_ms);
+        const auto read_res = ctx.transport->read(ctx.io_buffers->rx_wire, step_ms);
         if (!read_res.has_value()) {
             if (read_res.error() != hal::HalError::timeout) {
                 break;
@@ -708,7 +473,7 @@ void wait_for_stop_ack(const RuntimeContext& ctx) noexcept {
 
 void perform_stop_cleanup(const RuntimeContext& ctx) noexcept {
     // REQ-HAL-01 / 契约 C6：发 0x15 -> 等 order=4 [0x15]（<=200ms）-> cancel_all -> 有界排空（总时长 <=3s）
-    // 严禁发送 0x87 0 或 0x18。
+    // 清理流程不发 0x87 0 或 0x18。
     const std::uint64_t cleanup_start_us = ctx.clock->now_us();
     const auto stop_cmd_res = send_fpga_cmd(ctx, proto::k_fpga_op_stop, {});
     if (stop_cmd_res.has_value()) {
@@ -720,11 +485,21 @@ void perform_stop_cleanup(const RuntimeContext& ctx) noexcept {
         if ((ctx.clock->now_us() - cleanup_start_us) >= k_cleanup_max_us) {
             break;
         }
-        const auto read_res = ctx.transport->read(ctx.buffers->rx_wire, k_sync_read_timeout_ms);
+        const auto read_res = ctx.transport->read(ctx.io_buffers->rx_wire, k_sync_read_timeout_ms);
         if (!read_res.has_value() || *read_res == 0U) {
             break;
         }
     }
+}
+
+// auto：总点数超过不开 RLE 的上限，或每通道深度超过 62.5M 时自动开启 RLE。
+[[nodiscard]] bool resolve_buffer_rle(RleMode mode, std::uint64_t samples,
+                                      std::uint64_t total_points) noexcept {
+    if (mode != RleMode::auto_select) {
+        return mode == RleMode::on;
+    }
+    return (total_points > proto::k_buffer_max_depth_no_rle) ||
+           (samples > proto::k_buffer_max_samples_no_rle);
 }
 
 [[nodiscard]] std::expected<void, CaptureError>
@@ -755,19 +530,19 @@ validate_mode_and_depth(const CaptureRequest& request, std::uint8_t enabled_coun
 
     const std::uint64_t total_points =
         request.samples * static_cast<std::uint64_t>(enabled_count);
-    if (request.rle_mode == RleMode::on) {
-        resolved_rle = true;
-    } else if (request.rle_mode == RleMode::off) {
-        resolved_rle = false;
-    } else {
-        resolved_rle = (total_points > proto::k_buffer_max_depth_no_rle);
-    }
+    resolved_rle = resolve_buffer_rle(request.rle_mode, request.samples, total_points);
 
     const std::uint64_t max_points =
         resolved_rle ? proto::k_buffer_max_depth_rle : proto::k_buffer_max_depth_no_rle;
     if (total_points > max_points) {
         return std::unexpected(make_error(
             cli::ErrorCode::invalid_args, "samples * enabled_channels exceeds buffer depth limit"));
+    }
+    // 设备缓存按 16 通道均分，与启用通道数无关（DL16_PROTOCOL.md §12，超出时设备拒绝 0x12）。
+    if (!resolved_rle && request.samples > proto::k_buffer_max_samples_no_rle) {
+        return std::unexpected(make_error(cli::ErrorCode::invalid_args,
+                                          "--samples exceeds 62.5M per channel without RLE",
+                                          "reduce --samples or use --rle on|auto"));
     }
     return {};
 }
@@ -1014,7 +789,7 @@ run_capture(const CaptureRequest& request, hal::Transport& transport, hal::Clock
     CaptureBuffers buffers{};
     proto::ChannelDataSink sink{};
     buffers.allocate(config, sink);
-    proto::FrameParser parser{buffers.parser_work};
+    proto::FrameParser parser{buffers.link.parser_work};
 
     // 3. [OPEN] 打开传输层并完成设备握手
     const auto open_res = transport.open();
@@ -1023,19 +798,18 @@ run_capture(const CaptureRequest& request, hal::Transport& transport, hal::Clock
             map_hal_error(open_res.error(), transport, "failed to open transport"));
     }
 
-    const RuntimeContext ctx{
-        .config = &config,
-        .transport = &transport,
-        .clock = &clock,
-        .buffers = &buffers,
-        .parser = &parser,
-        .sink = &sink,
-    };
+    RuntimeContext runtime{};
+    runtime.transport = &transport;
+    runtime.clock = &clock;
+    runtime.io_buffers = &buffers.link;
+    runtime.parser = &parser;
+    runtime.config = &config;
+    runtime.buffers = &buffers;
+    runtime.sink = &sink;
+    const RuntimeContext& ctx = runtime;
 
-    const auto device_id = perform_handshake(ctx);
+    const auto device_id = handshake_and_prepare(ctx);
     if (!device_id.has_value()) {
-        const bool closed_ok = transport.close().has_value();
-        static_cast<void>(closed_ok);
         return std::unexpected(device_id.error());
     }
 

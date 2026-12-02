@@ -225,11 +225,10 @@ struct CompleteReply {
 [[nodiscard]] std::expected<CompleteReply, ProtoError>
 decode_order6_complete(std::span<const std::uint8_t> payload) noexcept;
 
-// Buffer [READOUT] 总超时（秒）：
-// max(2 s, (samples - pre) / rate + 3 * samples * enabled_channels / 250e6 s)
+// Buffer [READOUT] 总超时（秒）：max(2 s, (samples - pre) / rate + 3 * samples / 20e6 s)。
+// 读出按"行"进行，速率约 20.5e6 行/s 且与启用通道数无关（DL16_PROTOCOL.md §12），留 3 倍余量。
 [[nodiscard]] double compute_readout_timeout_s(std::uint64_t samples,
                                                std::uint64_t pre_trigger_depth,
-                                               std::uint64_t rate_hz,
-                                               std::uint8_t enabled_channel_count) noexcept;
+                                               std::uint64_t rate_hz) noexcept;
 
 } // namespace atk::proto

@@ -107,6 +107,7 @@ inline constexpr std::uint8_t k_stream_max_rate_index = 9U;      // DL16_PROTOCO
 inline constexpr std::uint64_t k_stream_max_bandwidth_hz = 320'000'000ULL; // DL16_PROTOCOL.md §7.4
 inline constexpr std::uint64_t k_buffer_max_depth_no_rle = 1'000'000'000ULL; // DL16_PROTOCOL.md §7.5
 inline constexpr std::uint64_t k_buffer_max_depth_rle = 10'000'000'000ULL;   // DL16_PROTOCOL.md §7.5
+inline constexpr std::uint64_t k_buffer_max_samples_no_rle = 62'500'000ULL;  // DL16_PROTOCOL.md §12（缓存按 16 通道均分：1e9 / 16）
 
 inline constexpr std::uint8_t k_pwm_channel_count = 2U;          // DL16_PROTOCOL.md §9
 inline constexpr std::uint8_t k_pwm0_enable_sel = 0x11U;         // DL16_PROTOCOL.md §9
@@ -131,7 +132,7 @@ inline constexpr std::size_t k_order5_min_payload_len = 7U;      // DL16_PROTOCO
 inline constexpr std::size_t k_order6_min_payload_len = 2U;      // DL16_PROTOCOL.md §3.3
 inline constexpr std::uint64_t k_rle_max_bytes_before_order3 = 128ULL * 1024ULL * 1024ULL; // DL16_PROTOCOL.md §6 ([CLI]), SPEC REQ-PROTO-04
 inline constexpr std::uint32_t k_config_settle_ms = 30U;         // DL16_PROTOCOL.md §7.6
-inline constexpr double k_usb_throughput_bps = 250'000'000.0;    // DL16_PROTOCOL.md §3.1, §7.6 ([CLI] READOUT 超时，thread_work.cpp:L89-L96)
+inline constexpr double k_readout_rows_per_s = 20'000'000.0;     // DL16_PROTOCOL.md §12（实测读出约 20.5e6 行/s，与通道数无关）
 inline constexpr double k_readout_min_timeout_s = 2.0;           // DL16_PROTOCOL.md §7.6 ([CLI] READOUT 超时), SPEC §7.1
 
 } // namespace atk::proto

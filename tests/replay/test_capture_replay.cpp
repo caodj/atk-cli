@@ -5,7 +5,7 @@
 // - 4 个合成 .frames fixture（Buffer 非 RLE 含非零位偏移、Buffer 无触发、
 //   Buffer RLE 超容截断、Stream 正常结束），独立计算参考样本逐采样比对；
 // - 准则 5 全部失败路径（含真信号 SIGINT/SIGTERM、Stream 空窗 > 2s 与总时长超限），
-//   每条路径均断言 0x15 已发、从未发 0x87 0 或 0x18、无 .tmp 或孤立 .bin；
+//   每条路径均断言 0x15 已发、0x87 0 只在握手中发一次、从未发 0x18、无 .tmp 或孤立 .bin；
 // - 准则 6 [READOUT] 超时公式取值与触发行为、Stream 0x11 bytes 8..12 恒为 0；
 // - 握手异常、OUT 不匹配、未消费尾部记录、预校验不触碰设备。
 // ============================================================================
@@ -142,6 +142,8 @@ void push_in(std::vector<atk::hal::ReplayRecord>& recs, std::vector<std::uint8_t
 void append_standard_handshake(std::vector<atk::hal::ReplayRecord>& recs) {
     push_out(recs, make_mcu_wire(atk::proto::k_mcu_op_version, {}));
     push_in(recs, {0x0AU, 0x81U, 0x01U, 0x61U, 2U, 3U, 1U, 0U, 0U});
+    const std::array<std::uint8_t, 1U> dormant = {atk::proto::k_mcu_reset_dormant};
+    push_out(recs, make_mcu_wire(atk::proto::k_mcu_op_reset_state, dormant));
     const std::array<std::uint8_t, 1U> wake = {atk::proto::k_mcu_reset_active};
     push_out(recs, make_mcu_wire(atk::proto::k_mcu_op_reset_state, wake));
     push_out(recs, make_fpga_wire(atk::proto::k_fpga_op_device_info, {}));
@@ -169,14 +171,27 @@ void append_stop_cleanup(std::vector<atk::hal::ReplayRecord>& recs) {
     push_in(recs, encode_in_wire(stream));
 }
 
+// 统计 0x87 0（FPGA 休眠）的次数：只允许握手中出现一次（DL16_PROTOCOL.md §5.3、§12）。
+[[nodiscard]] std::size_t count_mcu_dormant(std::span<const atk::hal::RecordedOut> outs) {
+    std::size_t count = 0U;
+    for (const atk::hal::RecordedOut& out : outs) {
+        const auto bytes = out.span();
+        if (bytes.size() == atk::proto::k_mcu_frame_size &&
+            bytes.subspan(1U, 1U).front() == atk::proto::k_mcu_op_reset_state &&
+            bytes.subspan(2U, 1U).front() == atk::proto::k_mcu_reset_dormant) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 void assert_cleanup_and_dir_clean(const atk::hal::ReplayTransport& transport,
                                   const std::filesystem::path& dir, bool expect_no_output_files) {
     const auto outs = transport.recorded_outs();
     atk::test::check(atk::hal::recorded_contains_fpga_opcode(outs, atk::proto::k_fpga_op_stop),
                      "0x15 stop must be recorded");
-    atk::test::check(!atk::hal::recorded_contains_mcu_cmd(outs, atk::proto::k_mcu_op_reset_state,
-                                                          atk::proto::k_mcu_reset_dormant),
-                     "0x87 0 must never be sent");
+    atk::test::check(count_mcu_dormant(outs) == 1U,
+                     "0x87 0 must be sent exactly once (handshake wake edge), never in cleanup");
     atk::test::check(!atk::hal::recorded_contains_fpga_opcode(outs, atk::proto::k_fpga_op_exit),
                      "0x18 exit must never be sent");
 
@@ -706,19 +721,19 @@ void test_criterion5_signals_and_stream_total_timeout(const std::filesystem::pat
 
 void test_criterion6_readout_timeout(const std::filesystem::path& work_dir) {
     // 1. 公式取值断言（契约 A1）
-    const double t_short = atk::proto::compute_readout_timeout_s(100'000ULL, 10'000ULL, 20'000'000ULL, 1U);
+    const double t_short = atk::proto::compute_readout_timeout_s(100'000ULL, 10'000ULL, 20'000'000ULL);
     atk::test::check(std::fabs(t_short - 2.0) < 1e-9, "short capture clamped to 2.0 s");
 
-    // post = 9M / 1M = 9.0 s; transfer = 3 * 10M * 1 / 250M = 0.12 s => 9.12 s
-    const double t_post = atk::proto::compute_readout_timeout_s(10'000'000ULL, 1'000'000ULL, 1'000'000ULL, 1U);
-    atk::test::check(std::fabs(t_post - 9.12) < 1e-9, "post-trigger dominant A1 formula");
+    // post = 9M / 1M = 9.0 s; transfer = 3 * 10M / 20M = 1.5 s => 10.5 s
+    const double t_post = atk::proto::compute_readout_timeout_s(10'000'000ULL, 1'000'000ULL, 1'000'000ULL);
+    atk::test::check(std::fabs(t_post - 10.5) < 1e-9, "post-trigger dominant A1 formula");
 
-    // post = 45M / 250M = 0.18 s; transfer = 3 * 50M * 16 / 250M = 9.6 s => 9.78 s
+    // post = 45M / 250M = 0.18 s; transfer = 3 * 50M / 20M = 7.5 s => 7.68 s
     const double t_xfer =
-        atk::proto::compute_readout_timeout_s(50'000'000ULL, 5'000'000ULL, 250'000'000ULL, 16U);
-    atk::test::check(std::fabs(t_xfer - 9.78) < 1e-9, "transfer dominant A1 formula");
+        atk::proto::compute_readout_timeout_s(50'000'000ULL, 5'000'000ULL, 250'000'000ULL);
+    atk::test::check(std::fabs(t_xfer - 7.68) < 1e-9, "transfer dominant A1 formula");
 
-    // 2. 触发行为验证：配置为 samples=5M, pre=500k, rate=1M, ch=1 => A1 = 4.5 + 0.06 = 4.56 s
+    // 2. 触发行为验证：配置为 samples=5M, pre=500k, rate=1M, ch=1 => A1 = 4.5 + 0.75 = 5.25 s
     const std::filesystem::path sub_dir = work_dir / "readout_timeout";
     std::filesystem::remove_all(sub_dir);
     std::filesystem::create_directories(sub_dir);
@@ -733,7 +748,7 @@ void test_criterion6_readout_timeout(const std::filesystem::path& work_dir) {
     req.trigger_terms.at(0) = {.channel = 0U, .condition = atk::proto::TriggerCondition::rising};
     req.trigger_term_count = 1U;
     req.pre_trigger_pct = 10U;
-    req.timeout_ms = 500U; // [ARMED] 超时仅 0.5 s，但进入 [READOUT] 后应采用 4.56 s
+    req.timeout_ms = 500U; // [ARMED] 超时仅 0.5 s，但进入 [READOUT] 后应采用 5.25 s
     req.output_bin_path = out_bin.native();
 
     std::vector<atk::hal::ReplayRecord> recs;
@@ -753,9 +768,10 @@ void test_criterion6_readout_timeout(const std::filesystem::path& work_dir) {
     atk::test::check(res.error().code == atk::cli::ErrorCode::usb_io &&
                          res.error().exit_code() == atk::cli::ExitCode::usb_io_error,
                      "readout timeout maps to 5 / USB_IO");
-    // 虚拟时间：drain(50ms) + settle(30ms) + readout(4560ms) + stop drain(50ms) = 4690ms
-    atk::test::check(clock.now_us() >= 4'560'000ULL && clock.now_us() <= 4'800'000ULL,
-                     "readout timeout must fire at exact A1 deadline (4.56 s), not armed 0.5 s");
+    // 虚拟时间：握手 4 次排空（开头、0x87 0、0x87 1、order=2 后，各 50ms）+ settle(30ms)
+    //          + readout(5250ms) + stop drain(50ms) = 5530ms
+    atk::test::check(clock.now_us() >= 5'250'000ULL && clock.now_us() <= 5'600'000ULL,
+                     "readout timeout must fire at exact A1 deadline (5.25 s), not armed 0.5 s");
     assert_cleanup_and_dir_clean(transport, sub_dir, true);
 }
 
@@ -820,6 +836,8 @@ void test_handshake_failures() {
         std::vector<atk::hal::ReplayRecord> recs;
         push_out(recs, make_mcu_wire(atk::proto::k_mcu_op_version, {}));
         push_in(recs, {0x0AU, 0x81U, 0x01U, 0x61U, 2U, 3U, 1U, 0U, 0U});
+        const std::array<std::uint8_t, 1U> dormant = {atk::proto::k_mcu_reset_dormant};
+        push_out(recs, make_mcu_wire(atk::proto::k_mcu_op_reset_state, dormant));
         const std::array<std::uint8_t, 1U> wake = {atk::proto::k_mcu_reset_active};
         push_out(recs, make_mcu_wire(atk::proto::k_mcu_op_reset_state, wake));
         push_out(recs, make_fpga_wire(atk::proto::k_fpga_op_device_info, {}));

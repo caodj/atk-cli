@@ -49,6 +49,22 @@ public:
     [[nodiscard]] virtual std::expected<void, HalError>
     drain(std::uint32_t read_timeout_ms, std::size_t max_reads) noexcept = 0;
 
+    // 进入采集热路径前调用（在 SealGuard 之外）：真机启动异步 IN 传输池与事件线程。
+    // 此前的握手阶段 read() 为按调用方缓冲长度的同步读（DL16_PROTOCOL.md §5.3）。
+    [[nodiscard]] virtual std::expected<void, HalError> begin_acquisition() noexcept {
+        return {};
+    }
+
+    // 清除批量端点 STALL（仅 reset 使用；replay 无操作）。
+    [[nodiscard]] virtual std::expected<void, HalError> clear_halt() noexcept {
+        return {};
+    }
+
+    // USB 总线级设备复位（仅 reset --usb-reset 使用；replay 无操作）。
+    [[nodiscard]] virtual std::expected<void, HalError> usb_reset() noexcept {
+        return {};
+    }
+
     [[nodiscard]] virtual std::string_view device_usb_path() const noexcept = 0;
     [[nodiscard]] virtual std::string_view last_error_detail() const noexcept = 0;
 

@@ -154,7 +154,7 @@ enum class ErrorCode : std::uint8_t {
     case ErrorCode::device_busy:
         return "close ATK-Logic GUI or other processes using the device";
     case ErrorCode::access_denied:
-        return "install packaging/99-atk-dl16.rules and re-plug the device";
+        return "install packaging/70-atk-dl16.rules, then run: sudo udevadm trigger --action=add --subsystem-match=usb --attr-match=idVendor=1a86";
     case ErrorCode::unknown_model:
         return "verify connected device is an ALIENTEK ATK-DL16";
     case ErrorCode::trigger_timeout:

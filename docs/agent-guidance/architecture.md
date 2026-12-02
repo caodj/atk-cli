@@ -8,7 +8,7 @@ for later gates and do not exist yet. Check the working tree for current files.
 src/core/      cross-layer infrastructure (alloc_guard: SealGuard; sys_posix: signals + fsync)
 src/proto/     [L1] pure in-memory protocol codec (no libusb / fs / clock)      — Gate 1
 src/hal/       [L2] Transport interface: usb (libusb-1.0) + replay              — Gate 1
-src/capture/   [L3] buffer/stream state machines                                — Gate 1/3
+src/capture/   [L3] buffer/stream state machines; link (handshake/IO); device_ops (list/pwm/reset) — Gate 1/2/3
 src/storage/   [L4] .bin + .meta.json, VCD/.sr export                           — Gate 1/3
 src/analyze/   [L5] stats / inspect                                             — Gate 1
 src/cli/       [L6] arg parsing, JSON output, exit codes (exit_code.hpp)

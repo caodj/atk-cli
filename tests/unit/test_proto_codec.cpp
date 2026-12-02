@@ -383,14 +383,13 @@ void test_order3_and_readout_timeout() {
 
     // READOUT 超时公式（契约 A1）
     atk::test::check(
-        approx_equal(atk::proto::compute_readout_timeout_s(1'000'000ULL, 100'000ULL, 20'000'000ULL,
-                                                           1U),
+        approx_equal(atk::proto::compute_readout_timeout_s(1'000'000ULL, 100'000ULL, 20'000'000ULL),
                      2.0),
         "short capture clamped to 2.0s");
     atk::test::check(
         approx_equal(atk::proto::compute_readout_timeout_s(50'000'000ULL, 5'000'000ULL,
-                                                           10'000'000ULL, 16U),
-                     4.5 + ((3.0 * 50'000'000.0 * 16.0) / 250'000'000.0)),
+                                                           10'000'000ULL),
+                     4.5 + ((3.0 * 50'000'000.0) / 20'000'000.0)),
         "long capture timeout matches formula");
 }
 

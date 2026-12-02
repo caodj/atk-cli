@@ -64,6 +64,8 @@ void append_int(std::string& dst, std::int64_t value) noexcept;
 void append_uint(std::string& dst, std::uint64_t value) noexcept;
 void append_double(std::string& dst, double value) noexcept;
 
+void write_device_json(JsonWriter& writer, const capture::DeviceIdentity& device) noexcept;
+
 void write_channel_stats_map_json(JsonWriter& writer, std::string_view field_name,
                                   std::span<const analyze::ChannelStats> channels) noexcept;
 

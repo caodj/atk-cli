@@ -10,10 +10,10 @@
 | :--- | :--- | :--- |
 | 0 | 协议考古：`docs/DL16_PROTOCOL.md`、udev 规则、抓包规程 | 完成（抓包 fixture 待补） |
 | 1 | 离线实现与单测（proto / capture 状态机 / storage / analyze / cli） | 完成（仅离线实现与合成 fixture 回放；真机抓包 fixture 待补） |
-| 2 | DL16 真机 Buffer 模式 HIL | 未开始 |
+| 2 | DL16 真机 Buffer 模式 HIL | 进行中（libusb 后端已接入；HIL-01..09 未跑） |
 | 3 | Stream 模式与导出 | 未开始 |
 
-当前已完成 Gate 1 离线实现：支持协议编解码、经 `capture --replay` 驱动的 Buffer/Stream 完整采集状态机与原子落盘、`stats` / `inspect` 分析，以及各子命令的 CLI 预校验、`--json` 输出与退出码契约。`hal/usb` 的 libusb 真机后端（及 `list` / `reset` / `pwm` / `capture` 访问真实设备的路径）推迟至 Gate 2，`export` 推迟至 Gate 3，`tools/pcap2frames` 推迟至有真机抓包时实现。
+当前已完成 Gate 1 离线实现：支持协议编解码、经 `capture --replay` 驱动的 Buffer/Stream 完整采集状态机与原子落盘、`stats` / `inspect` 分析，以及各子命令的 CLI 预校验、`--json` 输出与退出码契约。Gate 2 已接入 `hal/usb` 的 libusb 真机后端，`list` / `reset` / `pwm` / `capture` 可访问真实设备，但 HIL 用例尚未验收；`export` 推迟至 Gate 3，`tools/pcap2frames` 推迟至有真机抓包时实现。
 
 ## 文档
 
@@ -27,7 +27,7 @@
 - Linux x86_64 / arm64（v1 不支持 Windows）
 - Clang 19+ 或 GCC 13+（需要 C++23 `<expected>`）
 - CMake 3.25+、Ninja、clang-tidy、clang-format
-- libusb-1.0（Gate 2 真机后端起需要）
+- libusb-1.0 ≥ 1.0.16 及其 pkg-config 文件（构建期必需）
 
 ## 构建与测试
 
@@ -60,9 +60,10 @@ Gate 1 离线验收提供非默认入口 `capture --replay <file.frames>`，以�
 ## 设备访问（Linux）
 
 ```bash
-sudo install -m 0644 packaging/99-atk-dl16.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules && sudo udevadm trigger
-lsusb -d 1a86:ffcc    # 重新插拔后确认
+sudo install -m 0644 packaging/70-atk-dl16.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --action=add --subsystem-match=usb --attr-match=idVendor=1a86
+./build/release/atk-cli list    # accessible=true 即生效，无需重新插拔
 ```
 
 使用 atk-cli 前请关闭官方 ATK-Logic 上位机（同一时刻只能有一个进程占用设备）。

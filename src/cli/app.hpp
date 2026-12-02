@@ -5,8 +5,8 @@
 //
 // - main.cpp 仅转发至 run_cli()，所有子命令均可在单测中通过注入
 //   TransportFactory 与 std::FILE* 流做离线验证；
-// - Gate 1 默认工厂不接入 libusb：open_usb 返回 NO_DEVICE 并提示 Gate 2，
-//   list_devices 返回空列表（退出码 0），open_replay 加载 .frames 文件。
+// - 默认工厂：open_usb 按 USB 端口路径解析设备（SPEC §5.2 第 0 条）并构造 libusb 传输层；
+//   list_devices 逐台握手识别，失败只标记 accessible=false；open_replay 加载 .frames 文件。
 // ============================================================================
 
 #include "capture/capture.hpp"
