@@ -41,30 +41,6 @@ enum class StorageError : std::uint8_t {
     interrupted,
 };
 
-[[nodiscard]] constexpr std::string_view to_string(StorageError err) noexcept {
-    switch (err) {
-    case StorageError::invalid_argument:
-        return "invalid_argument";
-    case StorageError::transpose_failed:
-        return "transpose_failed";
-    case StorageError::open_failed:
-        return "open_failed";
-    case StorageError::write_failed:
-        return "write_failed";
-    case StorageError::sync_failed:
-        return "sync_failed";
-    case StorageError::rename_failed:
-        return "rename_failed";
-    case StorageError::size_mismatch:
-        return "size_mismatch";
-    case StorageError::json_failed:
-        return "json_failed";
-    case StorageError::interrupted:
-        return "interrupted";
-    }
-    return "unknown_storage_error";
-}
-
 struct DeviceMetadataView {
     std::string_view model;
     std::uint8_t level{0U};

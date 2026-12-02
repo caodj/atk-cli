@@ -92,7 +92,7 @@ inline constexpr std::size_t k_pwm_disable_payload_len = 1U;     // DL16_PROTOCO
 inline constexpr std::uint8_t k_mode_buffer_bit = static_cast<std::uint8_t>(1U << 7U); // DL16_PROTOCOL.md §7.1 bit7
 inline constexpr std::uint8_t k_mode_rle_bit = static_cast<std::uint8_t>(1U << 6U);    // DL16_PROTOCOL.md §7.1 bit6
 inline constexpr std::uint8_t k_threshold_neg_bit = static_cast<std::uint8_t>(1U << 7U); // DL16_PROTOCOL.md §7.1 bit7
-inline constexpr std::int64_t k_decimal_micro_scale = 1'000'000; // 精确十进制微单位定标（10^6）
+inline constexpr std::int64_t k_decimal_micro_scale = 1'000'000; // 纯数学/单位换算常量（10^6 微单位定标），非协议常量
 inline constexpr std::int64_t k_threshold_step_uv = 100'000;     // DL16_PROTOCOL.md §7.1 (0.1 V 步进)
 inline constexpr std::int64_t k_threshold_min_uv = -5'000'000;   // DL16_PROTOCOL.md §7.1 (-5.0 V)
 inline constexpr std::int64_t k_threshold_max_uv = 5'000'000;    // DL16_PROTOCOL.md §7.1 (+5.0 V)
@@ -129,9 +129,9 @@ inline constexpr std::uint8_t k_order3_flag_bandwidth_overflow = 0x02U; // DL16_
 inline constexpr std::size_t k_order4_min_payload_len = 3U;      // DL16_PROTOCOL.md §3.3
 inline constexpr std::size_t k_order5_min_payload_len = 7U;      // DL16_PROTOCOL.md §3.3 (2 + 5)
 inline constexpr std::size_t k_order6_min_payload_len = 2U;      // DL16_PROTOCOL.md §3.3
-inline constexpr std::uint64_t k_rle_max_bytes_before_order3 = 128ULL * 1024ULL * 1024ULL; // SPEC REQ-PROTO-04
+inline constexpr std::uint64_t k_rle_max_bytes_before_order3 = 128ULL * 1024ULL * 1024ULL; // DL16_PROTOCOL.md §6 ([CLI]), SPEC REQ-PROTO-04
 inline constexpr std::uint32_t k_config_settle_ms = 30U;         // DL16_PROTOCOL.md §7.6
-inline constexpr double k_usb_throughput_bps = 250'000'000.0;    // DL16_PROTOCOL.md §3.1 (thread_work.cpp:L89-L96)
-inline constexpr double k_readout_min_timeout_s = 2.0;           // SPEC §7.1
+inline constexpr double k_usb_throughput_bps = 250'000'000.0;    // DL16_PROTOCOL.md §3.1, §7.6 ([CLI] READOUT 超时，thread_work.cpp:L89-L96)
+inline constexpr double k_readout_min_timeout_s = 2.0;           // DL16_PROTOCOL.md §7.6 ([CLI] READOUT 超时), SPEC §7.1
 
 } // namespace atk::proto

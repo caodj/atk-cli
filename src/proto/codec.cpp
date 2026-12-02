@@ -23,7 +23,7 @@ constexpr std::array<std::uint64_t, k_sample_rate_count> k_sample_rates_hz = {
     200'000'000ULL, 250'000'000ULL, 500'000'000ULL, 1'000'000'000ULL,
 };
 
-constexpr std::uint64_t k_ns_per_second = 1'000'000'000ULL;
+constexpr std::uint64_t k_ns_per_second = 1'000'000'000ULL; // 纯单位换算常量（1 s = 10^9 ns），非协议常量
 
 [[nodiscard]] std::uint8_t& byte_at(std::span<std::uint8_t> buf, std::size_t idx) noexcept {
     return buf.subspan(idx, 1U).front();

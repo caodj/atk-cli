@@ -28,32 +28,6 @@ enum class ParseError : std::uint8_t {
     duplicate_channel,
 };
 
-[[nodiscard]] constexpr std::string_view to_string(ParseError err) noexcept {
-    switch (err) {
-    case ParseError::empty:
-        return "empty";
-    case ParseError::invalid_syntax:
-        return "invalid_syntax";
-    case ParseError::invalid_unit:
-        return "invalid_unit";
-    case ParseError::negative_not_allowed:
-        return "negative_not_allowed";
-    case ParseError::fractional_remainder:
-        return "fractional_remainder";
-    case ParseError::overflow:
-        return "overflow";
-    case ParseError::not_divisible:
-        return "not_divisible";
-    case ParseError::out_of_range:
-        return "out_of_range";
-    case ParseError::reversed_range:
-        return "reversed_range";
-    case ParseError::duplicate_channel:
-        return "duplicate_channel";
-    }
-    return "unknown_parse_error";
-}
-
 // REQ-CLI-04 ①：解析计数值与频率（--rate / --samples / --freq / --limit / --glitch-max-samples）。
 // 接受十进制 SI 后缀 k (10^3) / M (10^6) / G (10^9) 及可精确折算为整数的有限小数。
 [[nodiscard]] std::expected<std::uint64_t, ParseError>

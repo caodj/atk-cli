@@ -33,6 +33,7 @@ struct ParsedFrameMatch {
 
 class FrameParser {
 public:
+    // DL16_PROTOCOL.md §3.1, §3.2（单次传输大小及残片+新块拼接工作区）
     static constexpr std::size_t k_default_residual_capacity = k_async_transfer_size;
     static constexpr std::size_t k_required_buffer_size = k_default_residual_capacity * 2U;
 
@@ -44,10 +45,6 @@ public:
 
     [[nodiscard]] std::size_t residual_size() const noexcept {
         return residual_len_;
-    }
-
-    [[nodiscard]] std::size_t residual_capacity() const noexcept {
-        return residual_capacity_;
     }
 
     // 逐块喂入反交织后的上行字节流，每解析出一帧即回调 on_frame(UpstreamFrame)。

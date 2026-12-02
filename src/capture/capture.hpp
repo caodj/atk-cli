@@ -178,10 +178,6 @@ struct CaptureResult {
     double actual_threshold_v{0.0};
     std::array<char, storage::Sha256::k_hex_len> bin_sha256_hex{};
     bool files_written{false};
-
-    [[nodiscard]] std::string_view sha256_view() const noexcept {
-        return std::string_view{bin_sha256_hex.data(), bin_sha256_hex.size()};
-    }
 };
 
 // [VALIDATE] 预校验采集参数与预算（不触碰任何 Transport）。

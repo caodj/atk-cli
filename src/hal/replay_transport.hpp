@@ -122,14 +122,6 @@ public:
         return out_write_count_;
     }
 
-    [[nodiscard]] std::size_t consumed_records() const noexcept {
-        return cursor_;
-    }
-
-    [[nodiscard]] std::size_t total_records() const noexcept {
-        return records_.size();
-    }
-
     [[nodiscard]] bool has_mismatch() const noexcept {
         return mismatch_;
     }

@@ -31,10 +31,6 @@ void VirtualClock::sleep_ms(std::uint32_t duration_ms) noexcept {
     advance_ms(duration_ms);
 }
 
-void VirtualClock::advance_us(std::uint64_t delta_us) noexcept {
-    current_us_ += delta_us;
-}
-
 void VirtualClock::advance_ms(std::uint32_t delta_ms) noexcept {
     current_us_ += static_cast<std::uint64_t>(delta_ms) * 1000ULL;
 }

@@ -46,7 +46,6 @@ public:
     [[nodiscard]] std::uint64_t now_us() const noexcept override;
     void sleep_ms(std::uint32_t duration_ms) noexcept override;
 
-    void advance_us(std::uint64_t delta_us) noexcept;
     void advance_ms(std::uint32_t delta_ms) noexcept;
 
 private:

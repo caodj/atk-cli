@@ -54,7 +54,6 @@ public:
     feed_channel_data(std::uint8_t channel, std::span<const std::uint8_t> data,
                       bool is_rle) noexcept;
 
-    [[nodiscard]] bool channel_enabled(std::uint8_t channel) const noexcept;
     [[nodiscard]] std::size_t written_bytes(std::uint8_t channel) const noexcept;
     [[nodiscard]] std::uint8_t bit_offset(std::uint8_t channel) const noexcept;
     [[nodiscard]] std::uint64_t available_samples(std::uint8_t channel) const noexcept;

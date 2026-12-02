@@ -50,10 +50,6 @@ public:
         return !failed_;
     }
 
-    [[nodiscard]] std::size_t bytes_written() const noexcept {
-        return written_;
-    }
-
     // 仅在写入固定缓冲模式下有效，返回已写入的视图。
     [[nodiscard]] std::string_view written_view() const noexcept {
         return std::string_view{buffer_.data(), written_};

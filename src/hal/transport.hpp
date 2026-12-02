@@ -26,30 +26,6 @@ enum class HalError : std::uint8_t {
     buffer_too_small,
 };
 
-[[nodiscard]] constexpr std::string_view to_string(HalError err) noexcept {
-    switch (err) {
-    case HalError::timeout:
-        return "timeout";
-    case HalError::io_error:
-        return "io_error";
-    case HalError::replay_mismatch:
-        return "replay_mismatch";
-    case HalError::replay_parse_error:
-        return "replay_parse_error";
-    case HalError::no_device:
-        return "no_device";
-    case HalError::device_busy:
-        return "device_busy";
-    case HalError::access_denied:
-        return "access_denied";
-    case HalError::not_open:
-        return "not_open";
-    case HalError::buffer_too_small:
-        return "buffer_too_small";
-    }
-    return "unknown_hal_error";
-}
-
 class Transport {
 public:
     virtual ~Transport() = default;

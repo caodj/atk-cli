@@ -142,13 +142,6 @@ ChannelDataSink::feed_rle_bytes(ChannelState& state,
     return {};
 }
 
-bool ChannelDataSink::channel_enabled(std::uint8_t channel) const noexcept {
-    if (channel >= k_channel_count) {
-        return false;
-    }
-    return channels_.at(channel).enabled;
-}
-
 std::size_t ChannelDataSink::written_bytes(std::uint8_t channel) const noexcept {
     if (channel >= k_channel_count) {
         return 0U;

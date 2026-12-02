@@ -12,8 +12,8 @@
 namespace atk::proto {
 namespace {
 
-constexpr std::uint8_t k_max_bit_offset = 7U;
-constexpr std::size_t k_bits_per_byte = 8U;
+constexpr std::uint8_t k_max_bit_offset = 7U; // DL16_PROTOCOL.md §6, §7.2（skip_bits & 7 位偏移上限）
+constexpr std::size_t k_bits_per_byte = 8U;   // 纯数学/单位常量（每字节 8 比特），非协议常量
 
 [[nodiscard]] std::uint8_t byte_at(std::span<const std::uint8_t> buf, std::size_t idx) noexcept {
     return buf.subspan(idx, 1U).front();

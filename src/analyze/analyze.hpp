@@ -39,22 +39,6 @@ enum class AnalyzeError : std::uint8_t {
     io_failed,
 };
 
-[[nodiscard]] constexpr std::string_view to_string(AnalyzeError err) noexcept {
-    switch (err) {
-    case AnalyzeError::invalid_argument:
-        return "invalid_argument";
-    case AnalyzeError::channel_not_enabled:
-        return "channel_not_enabled";
-    case AnalyzeError::reversed_window:
-        return "reversed_window";
-    case AnalyzeError::limit_out_of_range:
-        return "limit_out_of_range";
-    case AnalyzeError::io_failed:
-        return "io_failed";
-    }
-    return "unknown_analyze_error";
-}
-
 struct PulseRangeNs {
     std::uint64_t min{0ULL};
     std::uint64_t max{0ULL};

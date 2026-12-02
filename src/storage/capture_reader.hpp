@@ -38,30 +38,6 @@ enum class ReadError : std::uint8_t {
     sha256_mismatch,
 };
 
-[[nodiscard]] constexpr std::string_view to_string(ReadError err) noexcept {
-    switch (err) {
-    case ReadError::invalid_argument:
-        return "invalid_argument";
-    case ReadError::bin_open_failed:
-        return "bin_open_failed";
-    case ReadError::bin_read_failed:
-        return "bin_read_failed";
-    case ReadError::meta_missing:
-        return "meta_missing";
-    case ReadError::meta_read_failed:
-        return "meta_read_failed";
-    case ReadError::meta_malformed:
-        return "meta_malformed";
-    case ReadError::size_mismatch:
-        return "size_mismatch";
-    case ReadError::trigger_index_out_of_range:
-        return "trigger_index_out_of_range";
-    case ReadError::sha256_mismatch:
-        return "sha256_mismatch";
-    }
-    return "unknown_read_error";
-}
-
 [[nodiscard]] constexpr std::string_view describe_read_error(ReadError err) noexcept {
     switch (err) {
     case ReadError::invalid_argument:

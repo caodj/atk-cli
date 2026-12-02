@@ -47,10 +47,6 @@ struct SampleRateInfo {
 struct AvailableRates {
     std::array<std::uint64_t, k_sample_rate_count> rates_hz{};
     std::size_t count{0U};
-
-    [[nodiscard]] std::span<const std::uint64_t> span() const noexcept {
-        return std::span<const std::uint64_t>{rates_hz}.first(count);
-    }
 };
 
 // 查询并校验采样率在 v1 对应模式与启用通道数下是否可用（拒绝 Plus 专有档位 12/13）。
@@ -161,7 +157,7 @@ decode_mcu_version_reply(std::span<const std::uint8_t> data) noexcept;
 // --- 上行 order 2 / 3 / 4 / 5 / 6 解码（DL16_PROTOCOL.md §3.3, §5.2, §7.2）---
 
 struct DeviceInfoReply {
-    static constexpr std::size_t k_max_model_len = 64U;
+    static constexpr std::size_t k_max_model_len = 64U; // DL16_PROTOCOL.md §5.2 ([CLI])
 
     std::uint8_t fpga_status{0U};
     std::uint8_t usb_speed_code{0U};
