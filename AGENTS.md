@@ -32,6 +32,7 @@ be loaded.
 
 | Task | Guidance |
 | --- | --- |
+| Use atk-cli as a tool (install, wire, capture, analyze, decode, exit-code recovery) | [Agent quickref](docs/AGENT_QUICKREF.md) |
 | Locate implementation work or change module boundaries | [Architecture](docs/agent-guidance/architecture.md) |
 | Write or review C++ | [C++ conventions](docs/agent-guidance/cpp.md) and [Memory](docs/agent-guidance/memory-and-dependencies.md) |
 | Change dependencies | [Memory and dependencies](docs/agent-guidance/memory-and-dependencies.md) |

@@ -104,6 +104,24 @@ add_test(NAME audit_proto_constants
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/audit_proto_constants.sh ${CMAKE_SOURCE_DIR})
 
 # ============================================================================
+# docs/AGENT_QUICKREF.md 离线示例回归与覆盖率检查（offline 模式注册进 ctest）
+# ============================================================================
+add_executable(quickref_gen_fixtures quickref/gen_fixtures.cpp)
+atk_configure_target(quickref_gen_fixtures)
+target_include_directories(quickref_gen_fixtures PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/unit
+    ${CMAKE_CURRENT_SOURCE_DIR}/sigrok)
+target_link_libraries(quickref_gen_fixtures PRIVATE atk_storage atk_proto)
+
+add_test(NAME test_quickref_offline
+    COMMAND ${CMAKE_COMMAND} -E env
+        ATK_CLI=$<TARGET_FILE:atk-cli>
+        QUICKREF_FIXTURE_GEN=$<TARGET_FILE:quickref_gen_fixtures>
+        ATK_SIGROK_CLI=${ATK_SIGROK_CLI_DEF}
+        bash ${CMAKE_CURRENT_SOURCE_DIR}/quickref/run_quickref_examples.sh offline)
+set_tests_properties(test_quickref_offline PROPERTIES SKIP_RETURN_CODE 125)
+
+# ============================================================================
 # HIL 探针（真机实验用独立可执行目标，不注册 CTest）
 #
 # Gate 2 触发编码黑盒实验（DL16_PROTOCOL.md §12）：复用 src/ 的 hal/link/proto

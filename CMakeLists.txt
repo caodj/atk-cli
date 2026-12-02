@@ -183,6 +183,7 @@ add_executable(atk-cli
 atk_configure_target(atk-cli)
 target_link_libraries(atk-cli PRIVATE atk_cli_app atk_core)
 target_compile_definitions(atk-cli PRIVATE ATK_CLI_VERSION="${PROJECT_VERSION}")
+install(TARGETS atk-cli RUNTIME DESTINATION bin)
 
 # === 5. 测试 ===
 if(ATK_BUILD_TESTS)
