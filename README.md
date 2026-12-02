@@ -11,9 +11,9 @@
 | 0 | 协议考古：`docs/DL16_PROTOCOL.md`、udev 规则、抓包规程 | 完成（抓包 fixture 待补） |
 | 1 | 离线实现与单测（proto / capture 状态机 / storage / analyze / cli） | 完成（仅离线实现与合成 fixture 回放；真机抓包 fixture 待补） |
 | 2 | DL16 真机 Buffer 模式 HIL | 进行中（libusb 后端已接入；HIL-01..09 未跑） |
-| 3 | Stream 模式与导出 | 未开始 |
+| 3 | Stream 模式与导出 | 进行中（离线 `export`（VCD / `.sr`）已实现，并经 sigrok-cli 读回与协议解码测试验证；Stream 模式与真机解码验收待做） |
 
-当前已完成 Gate 1 离线实现：支持协议编解码、经 `capture --replay` 驱动的 Buffer/Stream 完整采集状态机与原子落盘、`stats` / `inspect` 分析，以及各子命令的 CLI 预校验、`--json` 输出与退出码契约。Gate 2 已接入 `hal/usb` 的 libusb 真机后端，`list` / `reset` / `pwm` / `capture` 可访问真实设备，但 HIL 用例尚未验收；`export` 推迟至 Gate 3，`tools/pcap2frames` 推迟至有真机抓包时实现。
+当前已完成 Gate 1 离线实现：支持协议编解码、经 `capture --replay` 驱动的 Buffer/Stream 完整采集状态机与原子落盘、`stats` / `inspect` 分析、以及 Gate 3 的离线 `export`（VCD / sigrok `.sr`），各子命令均带 CLI 预校验、`--json` 输出与退出码契约。Gate 2 已接入 `hal/usb` 的 libusb 真机后端，`list` / `reset` / `pwm` / `capture` 可访问真实设备，但 HIL 用例尚未验收；`tools/pcap2frames` 推迟至有真机抓包时实现。
 
 ## 文档
 
@@ -28,6 +28,7 @@
 - Clang 19+ 或 GCC 13+（需要 C++23 `<expected>`）
 - CMake 3.25+、Ninja、clang-tidy、clang-format
 - libusb-1.0 ≥ 1.0.16 及其 pkg-config 文件（构建期必需）
+- `sigrok-cli`（仅测试期：`tests/sigrok` 读回/解码测试需要；configure 期用 `find_program` 定位，未安装时该测试以退出码 125 标记 Skipped，不影响其余测试）
 
 ## 构建与测试
 
@@ -55,6 +56,30 @@ Gate 1 离线验收提供非默认入口 `capture --replay <file.frames>`，以�
   --out /tmp/replay_cap.bin \
   --mode buffer --rate 20M --samples 400 --channels 0,3,8,15 \
   --threshold 1.65 --trigger 0:rising --pre-trigger 10 --rle off --json
+```
+
+## 导出（`export`）与 sigrok-cli 解码
+
+`export` 将离线采集（`.bin` + `.meta.json`）的指定窗口导出为 VCD 或 sigrok `.sr`（ZIP STORE），交给 `sigrok-cli` 做协议解码；通道名保留原始编号（`D0`..`D15`，非连续子集不重排）。VCD 以 `$timescale <period_ns> ns` 写出采样周期（表 4.6 各档位均为精确整数纳秒；非 1/10/100 倍率超出 IEEE 1364，但这是 sigrok 的 VCD 输入恢复精确采样率所需的写法），时间戳为采样序号、收尾时间戳落在最后一个采样之后，`sigrok-cli` 由此逐采样还原并报告精确采样率；输出超过 `--max-bytes`（默认 256 MiB）即中止并清理临时文件。
+
+```bash
+./build/release/atk-cli export --in capture.bin --format vcd --out capture.vcd \
+  --channels 0,2,9 --from -1ms --to 5ms
+./build/release/atk-cli export --in capture.bin --format sr --out capture.sr
+```
+
+选项与退出码契约见 [`docs/SPEC.md`](docs/SPEC.md) §5.2 第 7 项。下面三个解码命令与 `tests/sigrok` 集成测试（ctest 注册为 `test_sigrok_roundtrip`）实际执行的命令形状完全一致（仅文件名与通道号可以不同）：
+
+```bash
+# UART（8N1）：波特率传给解码器，输出 RX 数据字节（十六进制）
+sigrok-cli -i capture.vcd -P uart:rx=D2:baudrate=115200 -A uart=rx-data
+
+# I2C：SCL=D0 / SDA=D1，输出 7 位地址（十六进制）、读写方向与数据字节
+sigrok-cli -i capture.sr -P i2c:scl=D0:sda=D1 -A i2c=address-read:address-write:data-read:data-write
+
+# SPI：模式（CPOL/CPHA）传给解码器，CS 低有效；MOSI / MISO 分别读取
+sigrok-cli -i capture.vcd -P spi:clk=D0:mosi=D1:miso=D2:cs=D3:cs_polarity=active-low:cpol=0:cpha=0 -A spi=mosi-data
+sigrok-cli -i capture.vcd -P spi:clk=D0:mosi=D1:miso=D2:cs=D3:cs_polarity=active-low:cpol=0:cpha=0 -A spi=miso-data
 ```
 
 ## 设备访问（Linux）

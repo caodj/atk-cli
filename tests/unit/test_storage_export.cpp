@@ -2,12 +2,14 @@
 // storage/export_format 单测（SPEC §5.2 第 7 项、Gate 3 离线导出验收）
 //
 // 覆盖：
-// - VCD 小样本已知模式的精确内容（$timescale 1ns、#0 初值、仅变化行、收尾时间戳）；
+// - VCD 小样本已知模式的精确内容（$timescale <period_ns> ns、#0 初值、仅变化行、
+//   收尾时间戳 #<导出采样数> 位于最后一采样之后）；
 // - .sr 最小 ZIP STORE 结构（本地头/中央目录/EOCD、method=0、逐项 CRC-32 复算）；
 // - .sr metadata 内容（[global]/[device 1]、probe<k>=D<n> 原始通道号、unitsize）；
 // - 非连续通道命名（{0,3,9} -> D0/D3/D9、probe1/probe4/probe10）；
 // - > 4 MiB 输出分片（多片拼接 == 期望采样字节、片大小 <= 4 MiB 且为 unitsize 倍数）；
-// - EXCEEDS_MAX_BYTES 预检（.sr 精确、VCD 上界）与失败/成功后无 .tmp 残留；
+// - EXCEEDS_MAX_BYTES（.sr 精确预检；VCD 真实下界预检 + 写中实际字节数校验，
+//   低活动大捕获不再被最坏上界拒绝）与失败/成功后无 .tmp 残留；
 // - CLI 级：--from/--to 裁剪（含省略、逆序、空窗）、未启用通道退出 2、
 //   损坏输入（长度/SHA-256/缺 .meta.json/触发序号越界）退出 6 与 --no-verify 放行、
 //   --json 单对象契约与人类可读文本输出。
@@ -28,6 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -425,10 +428,10 @@ void test_vcd_known_pattern(const std::filesystem::path& dir) {
     atk::test::check(extract_json_uint(res.out, "bytes_written") == file_size_or_zero(vcd_path),
                      "vcd bytes_written equals file size");
 
-    // 已知模式的精确 VCD 文本：#0 初值、仅变化的通道行、窗口收尾时间戳 #450。
+    // 已知模式的精确 VCD 文本：#0 初值、仅变化的通道行、收尾时间戳为导出采样数。
     const std::string expected =
         "$version atk-cli 0.1.0-test $end\n"
-        "$timescale 1ns $end\n"
+        "$timescale 50 ns $end\n"
         "$scope module logic $end\n"
         "$var wire 1 ! D0 $end\n"
         "$var wire 1 \" D3 $end\n"
@@ -437,20 +440,20 @@ void test_vcd_known_pattern(const std::filesystem::path& dir) {
         "#0\n"
         "0!\n"
         "0\"\n"
-        "#50\n"
+        "#1\n"
         "1!\n"
-        "#150\n"
+        "#3\n"
         "1\"\n"
-        "#250\n"
+        "#5\n"
         "0!\n"
         "0\"\n"
-        "#300\n"
+        "#6\n"
         "1\"\n"
-        "#400\n"
+        "#8\n"
         "0\"\n"
-        "#450\n"
+        "#9\n"
         "1!\n"
-        "#450\n";
+        "#10\n";
     atk::test::check(read_text_file(vcd_path) == expected, "vcd exact known pattern text");
 }
 
@@ -676,7 +679,7 @@ void test_vcd_max_bytes(const std::filesystem::path& dir) {
     atk::test::check(vcd_ok.code == atk::cli::ExitCode::ok, "vcd max-bytes baseline exit 0");
     const std::uint64_t vcd_actual = extract_json_uint(vcd_ok.out, "bytes_written");
 
-    // VCD 实际字节数检查：小于实际大小即拒（无残留）。
+    // VCD 实际字节数检查：下界预检放行，写中写尾校验实际字节数，小于实际大小即拒（无残留）。
     const std::filesystem::path vcd_less = dir / "vcd_max_less.vcd";
     const auto vcd_less_res = run_cli_strings({
         "atk-cli",
@@ -696,10 +699,28 @@ void test_vcd_max_bytes(const std::filesystem::path& dir) {
     atk::test::check(vcd_less_res.out.contains(R"("EXCEEDS_MAX_BYTES")"),
                      "vcd max-bytes error code");
     assert_no_leftover(vcd_less, "vcd max-bytes rejection leaves no files");
+
+    // max_bytes == 实际大小时必须成功（不因保守估计误拒）。
+    const std::filesystem::path vcd_eq = dir / "vcd_max_eq.vcd";
+    const auto vcd_eq_res = run_cli_strings({
+        "atk-cli",
+        "export",
+        "--in",
+        bin_path.string(),
+        "--format",
+        "vcd",
+        "--out",
+        vcd_eq.string(),
+        "--max-bytes",
+        std::to_string(vcd_actual),
+        "--json",
+    });
+    atk::test::check(vcd_eq_res.code == atk::cli::ExitCode::ok, "vcd max-bytes == actual succeeds");
+    atk::test::check(file_size_or_zero(vcd_eq) == vcd_actual, "vcd exact max bytes output size");
 }
 
 void test_vcd_bound_vs_actual(const std::filesystem::path& dir) {
-    // 长常量段：VCD 写前上界远大于实际体积 -> 上界超限即拒；上界内放行。
+    // 长常量段：真实下界远小于旧的最坏上界；低活动大捕获不再被误拒，仅低于下界时拒。
     const std::filesystem::path bin_flat = dir / "vcd_flat.bin";
     const std::vector<std::uint16_t> flat(100000U, 0x0000U);
     const std::array<std::uint8_t, 1U> enabled = {0U};
@@ -716,11 +737,11 @@ void test_vcd_bound_vs_actual(const std::filesystem::path& dir) {
         "--out",
         vcd_flat.string(),
         "--max-bytes",
-        "1000000",
+        "100",
         "--json",
     });
     atk::test::check(flat_small.code == atk::cli::ExitCode::invalid_args,
-                     "vcd bound exceeds max-bytes rejected");
+                     "vcd below true lower bound rejected");
     atk::test::check(flat_small.out.contains(R"("EXCEEDS_MAX_BYTES")"), "vcd bound error code");
     assert_no_leftover(vcd_flat, "vcd bound rejection leaves no files");
 
@@ -734,14 +755,114 @@ void test_vcd_bound_vs_actual(const std::filesystem::path& dir) {
         "--out",
         vcd_flat.string(),
         "--max-bytes",
-        "4194304",
+        "1000000",
         "--json",
     });
-    atk::test::check(flat_ok.code == atk::cli::ExitCode::ok, "vcd bound within max-bytes succeeds");
+    atk::test::check(flat_ok.code == atk::cli::ExitCode::ok, "vcd flat capture within max-bytes");
     atk::test::check(extract_json_uint(flat_ok.out, "bytes_written") == file_size_or_zero(vcd_flat),
                      "vcd flat bytes_written equals file size");
     atk::test::check(extract_json_uint(flat_ok.out, "bytes_written") < 1000ULL,
-                     "vcd flat actual size is tiny compared to bound");
+                     "vcd flat actual size is tiny regardless of sample count");
+}
+
+// 以 word_fn 流式生成通道位流（避免构造全量 u16 采样向量）。
+void fill_channel_bit_streams(
+    std::array<atk::proto::ChannelBitStream, atk::proto::k_channel_count>& streams,
+    std::vector<std::vector<std::uint8_t>>& backing, const std::function<std::uint16_t(
+                                                          std::uint64_t)>& word_fn,
+    std::span<const std::uint8_t> enabled, std::uint64_t sample_count) {
+    const auto byte_len = static_cast<std::size_t>((sample_count + 7ULL) / 8ULL);
+    backing.resize(enabled.size());
+    std::size_t slot = 0U;
+    for (const std::uint8_t channel : enabled) {
+        backing.at(slot).assign(byte_len, 0U);
+        streams.at(channel) = {.bytes = backing.at(slot), .bit_offset = 0U, .enabled = true};
+        ++slot;
+    }
+    for (std::uint64_t index = 0ULL; index < sample_count; ++index) {
+        const auto word = static_cast<unsigned>(word_fn(index));
+        std::size_t cur = 0U;
+        for (const std::uint8_t channel : enabled) {
+            if (((word >> channel) & 1U) != 0U) {
+                auto& bits = backing.at(cur);
+                const auto byte_index = static_cast<std::size_t>(index >> 3U);
+                bits.at(byte_index) = static_cast<std::uint8_t>(bits.at(byte_index) |
+                                                                (1U << (index & 7ULL)));
+            }
+            ++cur;
+        }
+    }
+}
+
+void write_capture_from_word_fn(
+    const std::filesystem::path& bin_path, std::uint64_t sample_count,
+    const std::function<std::uint16_t(std::uint64_t)>& word_fn,
+    std::span<const std::uint8_t> enabled, std::uint64_t rate_hz) {
+    std::array<atk::proto::ChannelBitStream, atk::proto::k_channel_count> streams{};
+    std::vector<std::vector<std::uint8_t>> backing;
+    fill_channel_bit_streams(streams, backing, word_fn, enabled, sample_count);
+    const atk::storage::CaptureMetaParams meta{
+        .sample_rate_hz = rate_hz,
+        .captured_samples = sample_count,
+        .trigger_sample_index = 0ULL,
+        .triggered = false,
+        .enabled_channels = enabled,
+        .threshold_v = 1.65,
+        .actual_threshold_v = 1.7,
+        .mode = atk::proto::CaptureMode::buffer,
+        .rle_enabled = false,
+        .overflow = false,
+        .device =
+            {
+                .model = "ATK-DL16",
+                .level = 0U,
+                .mcu_fw = "2.3",
+                .fpga_fw = "1.20",
+                .usb = "2.0",
+                .usb_path = "replay",
+            },
+        .timestamp_utc = "2026-12-02T12:00:00Z",
+        .atk_cli_version = "0.1.0",
+    };
+    std::vector<std::uint16_t> chunk(1024U);
+    const auto wr = atk::storage::write_capture_files(bin_path.string(), streams, meta, chunk);
+    atk::test::check(wr.has_value(), "write capture fixture from word_fn");
+}
+
+void test_vcd_large_low_activity(const std::filesystem::path& dir) {
+    // 大而低活动的捕获（>= 20M 采样、1 通道、极少量边沿）：移除最坏上界后，
+    // 默认 --max-bytes 256MiB 下 VCD 导出成功且真实体积很小。
+    const std::filesystem::path bin_path = dir / "vcd_big.bin";
+    constexpr std::uint64_t k_big_samples = 20000000ULL;
+    const std::array<std::uint8_t, 1U> enabled = {0U};
+    // 每 1M 采样翻转一次 D0，首样值为 0。
+    const auto word_fn = [](std::uint64_t index) {
+        return static_cast<std::uint16_t>((index / 1000000ULL) & 1ULL);
+    };
+    write_capture_from_word_fn(bin_path, k_big_samples, word_fn, enabled, 25000000ULL);
+
+    const std::filesystem::path vcd_path = dir / "vcd_big.vcd";
+    const auto res = run_cli_strings({
+        "atk-cli",
+        "export",
+        "--in",
+        bin_path.string(),
+        "--format",
+        "vcd",
+        "--out",
+        vcd_path.string(),
+        "--json",
+    });
+    atk::test::check(res.code == atk::cli::ExitCode::ok,
+                     "vcd large low-activity export succeeds under default max-bytes");
+    atk::test::check(extract_json_uint(res.out, "exported_samples") == k_big_samples,
+                     "vcd large capture exported sample count");
+    const std::uint64_t written = extract_json_uint(res.out, "bytes_written");
+    atk::test::check(written < 10000ULL, "vcd large low-activity output stays small");
+    const std::string vcd_text = read_text_file(vcd_path);
+    atk::test::check(vcd_text.contains("$timescale 40 ns $end"), "vcd large capture timescale");
+    atk::test::check(vcd_text.ends_with("#20000000\n"),
+                     "vcd large capture final timestamp is sample count");
 }
 
 void test_cli_window_clipping(const std::filesystem::path& dir) {
@@ -774,13 +895,13 @@ void test_cli_window_clipping(const std::filesystem::path& dir) {
     atk::test::check(extract_json_uint(res.out, "to_sample") == 42ULL, "window to_sample");
     atk::test::check(extract_json_uint(res.out, "from_ns") == 0ULL, "window from_ns");
     atk::test::check(extract_json_uint(res.out, "to_ns") == 100ULL, "window to_ns");
-    // 时间戳相对窗口起点：3 个采样 -> #0 初值 + 收尾 #100。
+    // 时间戳相对窗口起点：3 个采样 -> #0 初值 + 收尾 #3（最后一采样之后）。
     const std::string vcd_text = read_text_file(vcd_path);
     atk::test::check(vcd_text.contains("$var wire 1 ! D0 $end"), "vcd names keep original D0");
     atk::test::check(vcd_text.contains(R"($var wire 1 " D3 $end)"),
                      "vcd names keep original D3");
     atk::test::check(vcd_text.contains("$var wire 1 # D9 $end"), "vcd names keep original D9");
-    atk::test::check(vcd_text.ends_with("#100\n"), "vcd final timestamp is window end");
+    atk::test::check(vcd_text.ends_with("#3\n"), "vcd final timestamp is exported sample count");
 }
 
 void test_cli_window_defaults(const std::filesystem::path& dir) {
@@ -1143,6 +1264,7 @@ int main() {
     test_sr_max_bytes(tmp_dir);
     test_vcd_max_bytes(tmp_dir);
     test_vcd_bound_vs_actual(tmp_dir);
+    test_vcd_large_low_activity(tmp_dir);
     write_window_fixture(tmp_dir);
     test_cli_window_clipping(tmp_dir);
     test_cli_window_defaults(tmp_dir);

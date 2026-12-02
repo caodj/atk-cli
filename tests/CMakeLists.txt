@@ -44,6 +44,28 @@ atk_add_replay_test(test_capture_replay atk_capture atk_hal atk_storage atk_prot
 atk_add_replay_test(test_capture_memory atk_capture atk_hal atk_storage atk_proto atk_cli_lib)
 atk_add_replay_test(test_capture_trigger atk_capture atk_hal atk_storage atk_proto atk_cli_lib)
 
+# ============================================================================
+# sigrok-cli 集成测试（Gate 3 C3/C4）：sigrok-cli 为测试期专用工具，configure 期
+# 用 find_program 定位；未找到时测试进程自行以 SKIP_RETURN_CODE 退出，
+# ctest 记为 Skipped（绝不记为 PASS）。不引入新的构建/运行期依赖。
+# ============================================================================
+find_program(SIGROK_CLI_EXE sigrok-cli)
+if(SIGROK_CLI_EXE)
+    message(STATUS "sigrok-cli found: ${SIGROK_CLI_EXE} (test_sigrok_roundtrip will run)")
+else()
+    message(STATUS "sigrok-cli NOT found (test_sigrok_roundtrip will be skipped)")
+endif()
+
+add_executable(test_sigrok_roundtrip sigrok/test_sigrok_roundtrip.cpp)
+atk_configure_target(test_sigrok_roundtrip)
+target_include_directories(test_sigrok_roundtrip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unit)
+target_compile_definitions(test_sigrok_roundtrip PRIVATE
+    ATK_SIGROK_ATK_CLI="$<TARGET_FILE:atk-cli>"
+    ATK_SIGROK_CLI="${SIGROK_CLI_EXE}")
+target_link_libraries(test_sigrok_roundtrip PRIVATE atk_storage atk_proto)
+add_test(NAME test_sigrok_roundtrip COMMAND test_sigrok_roundtrip)
+set_tests_properties(test_sigrok_roundtrip PROPERTIES SKIP_RETURN_CODE 125)
+
 # 封印后分配必须 abort（CTest 的 WILL_FAIL 不覆盖信号终止，故经脚本断言）
 add_executable(test_alloc_guard_abort unit/test_alloc_guard_abort.cpp)
 atk_configure_target(test_alloc_guard_abort)

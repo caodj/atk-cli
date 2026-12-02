@@ -24,8 +24,9 @@ constexpr std::uint64_t k_zip32_max_bytes = 4294967295ULL; // ZIP32 偏移/大�
 constexpr std::uint16_t k_zip_method_store = 0U;           // STORE（无压缩）
 constexpr std::uint16_t k_zip_version_needed = 20U;
 constexpr std::uint32_t k_crc32_reflected_poly = 0xEDB88320U; // IEEE 反射多项式
-constexpr std::uint64_t k_vcd_timestamp_line_max = 22ULL;     // '#' + 20 位十进制 + '\n'
-constexpr std::uint64_t k_vcd_change_line_bytes = 3ULL;       // 值字符 + id 字符 + '\n'
+constexpr std::uint64_t k_vcd_initial_line_bytes = 2ULL;  // "#0" + '\n'
+constexpr std::uint64_t k_vcd_change_line_bytes = 3ULL;   // 值字符 + id 字符 + '\n'
+constexpr std::uint64_t k_vcd_final_line_fixed_bytes = 2ULL; // '#' + '\n'（数值位数另计）
 
 // ============================================================================
 // 输出字节流与 CRC-32（IEEE，反射多项式，初值 0xFFFFFFFF、输出按位取反）
@@ -198,11 +199,16 @@ validate_export_options(const CaptureInput& input, const ExportOptions& options)
         options.sample_count > meta.captured_samples - options.from_sample) {
         return std::unexpected(ExportError::invalid_argument);
     }
-    if ((options.sample_count - 1ULL) >
-        (std::numeric_limits<std::uint64_t>::max() / options.period_ns)) {
-        return std::unexpected(ExportError::invalid_argument); // 时间戳乘法会溢出
-    }
     return build_channel_mask(options.channels);
+}
+
+[[nodiscard]] std::size_t decimal_digit_count(std::uint64_t value) noexcept {
+    std::size_t digits = 1U;
+    while (value >= 10ULL) {
+        value /= 10ULL;
+        ++digits;
+    }
+    return digits;
 }
 
 // ============================================================================
@@ -213,7 +219,11 @@ validate_export_options(const CaptureInput& input, const ExportOptions& options)
     std::string text;
     text.append("$version atk-cli ");
     text.append(options.tool_version);
-    text.append(" $end\n$timescale 1ns $end\n$scope module logic $end\n");
+    text.append(" $end\n$timescale ");
+    // $timescale 取采样周期本身（period_ns ns）时，sigrok 以 1e12 / (period_ns ps)
+    // 恢复出精确采样率，且采样序号时间戳逐点对齐（SPEC §5.2 第 7 项 ④）。
+    text.append(std::to_string(options.period_ns));
+    text.append(" ns $end\n$scope module logic $end\n");
     std::size_t index = 0U;
     for (const std::uint8_t channel : options.channels) {
         text.append("$var wire 1 ");
@@ -227,18 +237,20 @@ validate_export_options(const CaptureInput& input, const ExportOptions& options)
     return text;
 }
 
-[[nodiscard]] std::uint64_t vcd_output_bound(std::size_t header_bytes,
-                                             const ExportOptions& options) noexcept {
-    // 写前上界：每个采样至多一条时间戳行 + 全部通道各一条变化行；另加 #0 初值与收尾时间戳。
-    const std::uint64_t per_sample =
-        k_vcd_timestamp_line_max + (k_vcd_change_line_bytes * options.channels.size());
-    return (static_cast<std::uint64_t>(header_bytes) + ((options.sample_count + 1ULL) * per_sample)) +
-           k_vcd_timestamp_line_max;
+// VCD 预检体积的真实下界：头 + "#0" 初值行 + 收尾时间戳行。仅变化行只会增加字节数，
+// 低活动信号的真实输出就等于该下界；不采用最坏情形上界（会错误拒绝低活动大捕获）。
+[[nodiscard]] std::uint64_t vcd_output_lower_bound(std::size_t header_bytes,
+                                                   const ExportOptions& options) noexcept {
+    const std::uint64_t initial_lines =
+        k_vcd_initial_line_bytes + (k_vcd_change_line_bytes * options.channels.size());
+    const std::uint64_t final_line =
+        k_vcd_final_line_fixed_bytes + static_cast<std::uint64_t>(decimal_digit_count(options.sample_count));
+    return static_cast<std::uint64_t>(header_bytes) + initial_lines + final_line;
 }
 
-void emit_vcd_timestamp(OutSink& sink, std::uint64_t time_ns) noexcept {
+void emit_vcd_timestamp(OutSink& sink, std::uint64_t sample_index) noexcept {
     std::string text = "#";
-    text.append(std::to_string(time_ns));
+    text.append(std::to_string(sample_index));
     text.push_back('\n');
     sink.write_text(text);
 }
@@ -252,13 +264,13 @@ void emit_vcd_change(OutSink& sink, std::size_t channel_index, unsigned level) n
     sink.write_text(std::string_view{line.data(), line.size()});
 }
 
-void emit_vcd_sample_changes(OutSink& sink, const ExportOptions& options, std::uint64_t time_ns,
+void emit_vcd_sample_changes(OutSink& sink, const ExportOptions& options, std::uint64_t sample_index,
                              std::uint16_t word, std::uint16_t prev) noexcept {
     const auto changed = static_cast<std::uint16_t>(word ^ prev);
     if (changed == 0U) {
         return;
     }
-    emit_vcd_timestamp(sink, time_ns);
+    emit_vcd_timestamp(sink, sample_index);
     std::size_t index = 0U;
     for (const std::uint8_t channel : options.channels) {
         const std::uint16_t bit = channel_bit(channel);
@@ -298,8 +310,7 @@ void scan_vcd_samples(VcdStreamState& state, std::span<const std::uint16_t> samp
     for (const std::uint16_t raw_word : samples) {
         const auto word = static_cast<std::uint16_t>(raw_word & state.mask);
         if (word != state.prev) {
-            emit_vcd_sample_changes(*state.sink, *state.options,
-                                    state.next_index * state.options->period_ns, word, state.prev);
+            emit_vcd_sample_changes(*state.sink, *state.options, state.next_index, word, state.prev);
             state.prev = word;
         }
         if (state.sink->bytes > state.options->max_bytes) {
@@ -342,7 +353,12 @@ stream_vcd_body(CaptureInput& input, OutSink& sink, const ExportOptions& options
         }
         remaining -= static_cast<std::uint64_t>(want);
     }
-    emit_vcd_timestamp(sink, (options.sample_count - 1ULL) * options.period_ns); // 收尾时间戳
+    // 收尾时间戳为导出采样数（最后一采样之后）：sigrok 的 VCD 输入按
+    // 最终时间戳 / 采样周期恢复采样数，写成 <导出采样数> 恰好还原全部采样。
+    emit_vcd_timestamp(sink, options.sample_count);
+    if (sink.bytes > options.max_bytes) {
+        return std::unexpected(ExportError::exceeds_max_bytes);
+    }
     return {};
 }
 
@@ -350,7 +366,7 @@ stream_vcd_body(CaptureInput& input, OutSink& sink, const ExportOptions& options
 write_vcd_export(CaptureInput& input, const ExportOptions& options, std::uint16_t mask,
                  const std::string& out_path, const std::string& tmp_path) noexcept {
     const std::string header = build_vcd_header(options);
-    if (vcd_output_bound(header.size(), options) > options.max_bytes) {
+    if (vcd_output_lower_bound(header.size(), options) > options.max_bytes) {
         return std::unexpected(ExportError::exceeds_max_bytes);
     }
     // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
@@ -424,15 +440,6 @@ void append_samplerate_text(std::string& dst, std::uint64_t rate_hz) noexcept {
     text.append(std::to_string(unitsize));
     text.push_back('\n');
     return text;
-}
-
-[[nodiscard]] std::size_t decimal_digit_count(std::uint64_t value) noexcept {
-    std::size_t digits = 1U;
-    while (value >= 10ULL) {
-        value /= 10ULL;
-        ++digits;
-    }
-    return digits;
 }
 
 [[nodiscard]] std::uint64_t zip_entry_cost(std::size_t name_len, std::uint64_t data_len) noexcept {
