@@ -343,6 +343,43 @@ void test_meta_parser_edge_cases() {
                      "reject uppercase bin_sha256");
 }
 
+// 可选字段 trigger_source：存在（值恒为 "hardware"）与缺失都要兼容（SPEC §6）。
+void test_meta_trigger_source_optional() {
+    const std::string_view sha =
+        "0000000000000000000000000000000000000000000000000000000000000000";
+    const std::string prefix =
+        R"({"format":"u16_le_bitmask","sample_rate_hz":20000000,"captured_samples":10,)"
+        R"("trigger_sample_index":0,"triggered":false,)"
+        R"("enabled_channels":[0],"threshold_v":1.6,"actual_threshold_v":1.6,)"
+        R"("mode":"buffer","rle_enabled":false,"overflow":false,)"
+        R"("device":{"model":"ATK-DL16","level":0,"mcu_fw":"2.3","fpga_fw":"1.20","usb":"2.0","usb_path":"1-2"},)"
+        R"("timestamp_utc":"2026-12-02T12:00:00Z","bin_sha256":")" + std::string{sha} +
+        R"(","atk_cli_version":"0.1.0")";
+
+    // 缺失 trigger_source：兼容（--trigger none 或旧版文件）
+    const std::string without = prefix + "}";
+    const auto meta_without = atk::storage::parse_meta_json(without);
+    atk::test::check(meta_without.has_value() && !meta_without->hardware_trigger,
+                     "meta without trigger_source parses, hardware_trigger=false");
+
+    // 存在 trigger_source:"hardware"：兼容并置位
+    const std::string with = prefix + R"(,"trigger_source":"hardware"})";
+    const auto meta_with = atk::storage::parse_meta_json(with);
+    atk::test::check(meta_with.has_value() && meta_with->hardware_trigger,
+                     "meta with trigger_source=hardware parses, hardware_trigger=true");
+
+    // 未知值拒绝（写入端只会产出 "hardware"）
+    const std::string bad_value = prefix + R"(,"trigger_source":"software"})";
+    atk::test::check(!atk::storage::parse_meta_json(bad_value).has_value(),
+                     "trigger_source with unknown value must be rejected");
+
+    // 重复字段拒绝
+    const std::string dup =
+        prefix + R"(,"trigger_source":"hardware","trigger_source":"hardware"})";
+    atk::test::check(!atk::storage::parse_meta_json(dup).has_value(),
+                     "duplicate trigger_source must be rejected");
+}
+
 } // namespace
 
 int main() {
@@ -355,6 +392,7 @@ int main() {
     test_corrupt_meta_and_length(tmp_dir);
     test_corrupt_trigger_and_sha256(tmp_dir);
     test_meta_parser_edge_cases();
+    test_meta_trigger_source_optional();
 
     std::filesystem::remove_all(tmp_dir);
     static_cast<void>(std::puts("test_storage_reader: ok"));

@@ -29,6 +29,9 @@ namespace {
 constexpr std::uint64_t k_ns_per_second = 1'000'000'000ULL;
 constexpr std::uint32_t k_all_device_fields_mask = (1U << 6U) - 1U;
 constexpr std::uint32_t k_all_top_fields_mask = (1U << 15U) - 1U;
+// 可选字段 trigger_source（SPEC §6）：出现时置 bit 15，不参与必选字段校验；
+// mark_seen 同时提供重复键检测。
+constexpr unsigned k_optional_trigger_source_bit = 15U;
 
 [[nodiscard]] bool is_json_ws(char ch) noexcept {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
@@ -509,6 +512,20 @@ assign_top_string_fields(std::string_view key, JsonCursor& cur, CaptureMetadata&
     } else if (key == "atk_cli_version") {
         target = &out.atk_cli_version;
         bit = 14U;
+    } else if (key == "trigger_source") {
+        // 可选字段（capture_writer 仅在硬件触发时写出 "hardware"）：兼容存在/缺失。
+        if (!mark_seen(seen_mask, k_optional_trigger_source_bit)) {
+            return std::unexpected(ReadError::meta_malformed);
+        }
+        auto source_val = parse_json_string(cur);
+        if (!source_val.has_value()) {
+            return std::unexpected(source_val.error());
+        }
+        if (*source_val != "hardware") {
+            return std::unexpected(ReadError::meta_malformed);
+        }
+        out.hardware_trigger = true;
+        return true;
     } else {
         return false;
     }
@@ -704,7 +721,7 @@ std::expected<CaptureMetadata, ReadError> parse_meta_json(std::string_view json_
 
     CaptureMetadata out{};
     std::uint32_t seen_mask = 0U;
-    for (std::size_t field = 0U; field < 15U; ++field) {
+    for (std::size_t field = 0U; field < 16U; ++field) {
         auto key = parse_json_string(cur);
         if (!key.has_value() || !cur.consume(':')) {
             return std::unexpected(ReadError::meta_malformed);
@@ -723,7 +740,8 @@ std::expected<CaptureMetadata, ReadError> parse_meta_json(std::string_view json_
     }
 
     cur.skip_ws();
-    if (!cur.eof() || seen_mask != k_all_top_fields_mask) {
+    if (!cur.eof() ||
+        (seen_mask & k_all_top_fields_mask) != k_all_top_fields_mask) {
         return std::unexpected(ReadError::meta_malformed);
     }
     if (const auto sem = validate_parsed_meta_semantics(out); !sem.has_value()) {

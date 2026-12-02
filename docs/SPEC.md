@@ -3,7 +3,7 @@
 | 元数据项 | 内容 |
 | :--- | :--- |
 | **文档编号** | `SPEC-ATK-DL16-CLI-001` |
-| **版本** | `v1.5.0` |
+| **版本** | `v1.6.0` |
 | **目标产物** | `atk-cli`（独立无头 C++23 命令行工具） |
 | **目标硬件** | 正点原子 ATK-DL16（普通版，16 通道，USB 2.0，约 1 Gbit 采样缓存，2 路 PWM 输出）；DL16 Plus（`level==1`）v1 允许接入并按普通版参数上限采集，不单独验收高速/大深度档位 |
 | **上游参考源** | `reference/atk-logic`（`alientek-openedv/atk-logic`，commit `0dff562` "update 2024.5.13"，GPL-3.0） |
@@ -26,6 +26,7 @@
 | v1.4.1 | Gate 1 规格决定同步：明确 7.1 `[READOUT]` 精确总超时公式 `max(2 s, (samples − pre) / rate + 3 × samples × 启用通道数 / 250e6 s)`（注明 `250e6` 来自上游 `pv/thread/thread_work.cpp:L89-L96` 传输池吞吐常量）；明确 4.4/7.2 Stream 模式 `pre = 0`（`0x11` 字节 8–12 恒为 `0`，标为 `[HIL-VERIFY]`，对应 `DL16_PROTOCOL.md` V12）；在 `REQ-PROTO-04` 中说明 `ceil((depth + 7) / 8)` 的 `+7` 用于容纳收尾移位前的 `0..7` 比特位偏移（`skip_bits & 7`）；更新第 8 节 Gate 1 验收勾选状态 |
 
 | v1.5.0 | Gate 2 真机实测（`DL16_PROTOCOL.md` §12）：已唤醒的 FPGA 不回应 `0x10`，而 `0x87 0` → `0x87 1` 不影响 PWM、进程退出后 PWM 继续输出（V6、V7）。据此握手改为与上游一致的 `0x87 0` → `0x87 1` 唤醒；清理流程仍不发 `0x87 0`；取消 `capture --pwm0/--pwm1` 备选方案。udev 规则改名为 `70-atk-dl16.rules`。另据实测：不开 RLE 时每通道深度上限 62.5M（`--rle auto` 超出即开 RLE）；`[READOUT]` 超时改为 `3 × samples / 20e6`；记录 HIL 首轮结果（触发不生效，HIL-02..05 未通过） |
+| v1.6.0 | Gate 2 第二轮（硬件触发解阻塞）：`0x12` 触发编码冻结（`DL16_PROTOCOL.md` §12.1）——载荷恰为 10 字节（字节 0–7 半字节编码不变；条件半字节 `8/9/A/B/C/F`，`B`=双沿复测有效；字节 8：`--trigger none` 时 1、否则 0；字节 9 恒 0），多条件 AND 语义冻结；CLI 保留“最多 1 个边沿条件”拦截（E28，`k_trigger_max_edge_conditions`）；编码器拒绝全 0 使能载荷；4.5 改写为冻结格式；capture 成功 JSON 与 `.meta.json` 新增 `trigger_source:"hardware"`（`--trigger none` 不输出，`.meta.json` 读取端兼容存在/缺失）；§12.1 记录更正（E07 实际下发 `e0` 而非 `B`；E28 结论改为 CLI 拦截）；replay 合成 fixture 的 `0x12` OUT 帧按新编码重新生成（仅 0x12 帧，上行数据不变） |
 
 ---
 
@@ -150,11 +151,15 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 
 时序：`0x87 1`（唤醒）→ 排空 IN 端点 → `0x11` → **等待 30 ms**（等 FPGA 电压稳定）→ `0x12`（`pv/data/session.cpp:L116-L128`）。
 
-### 4.5 触发帧 `0x12`（9 字节）
-- 字节 0–7：每字节编码两个通道（偶数通道占高半字节，奇数通道占低半字节）。半字节 4 位依次为 `[使能, 高电平, 下降沿, 上升沿]`。
-- 条件编码（以使能位置 1 为前提）：`low=000`、`rising=001`、`falling=010`、`either=011`、`high=100`、`don't care=111`。未启用的通道整个半字节为 `0000`（`session_controller.cpp:L274-L319`）。
-- 字节 8：`1` 表示立即采集（即 `--trigger none`），`0` 表示等待触发（`session_controller.cpp:L320-L322`）。
-- `[HIL-VERIFY]` 多通道条件之间是 AND 还是 OR、能否同时设置多个边沿条件，源码里看不出来。在冻结之前，`atk-cli` 只放行**最多 1 个边沿条件 + 任意个电平条件**的组合；其他组合在下发前拦截，返回退出码 `2`。
+### 4.5 触发帧 `0x12`（10 字节，已冻结）
+Gate 2 真机冻结（2026-12-02，依据 `DL16_PROTOCOL.md` §7.3 与 §12.1 黑盒实验及 Master 复测）：设备只对**恰好 10 字节**的载荷执行条件等待（9/11/12 字节一律立即开始采集，字节 8 的“0=等待”语义只在 10 字节时成立）。
+- 字节 0–7：每字节编码两个通道（偶数通道占高半字节，奇数通道占低半字节）。半字节 4 位依次为 `[使能, 高电平, 下降沿, 上升沿]`（位布局 `[SRC]`，`session_controller.cpp:L274-L319`）。
+- 条件半字节冻结值（使能位恒置 1）：`low=0x8`、`rising=0x9`、`falling=0xA`、`either=0xB`（双沿，Master 复测 2/2 有效）、`high=0xC`、启用但无条件（don't care，恒真直通）`=0xF`；未启用的通道整个半字节为 `0x0`（不采集、不回传）。
+- 字节 8：`1` 表示立即采集（即 `--trigger none`），`0` 表示等待触发；字节 9 恒为 `0`。
+- 多条件语义已冻结为 **AND**（E26/E27：不可满足分支等待超时、可满足分支 t=0 同时命中且各通道数据同时回传）。
+- 编码器 MUST 拒绝 16 个半字节全部为 0 的载荷（E21..E24：设备开始采集但永不完成、不回传数据的退化态），不下发。
+- `[CLI]` 拦截规则（保留）：只放行**最多 1 个边沿条件 + 任意个电平条件**的组合。边沿∧边沿要求两个边沿在同一采样同时出现，实际信号上几乎不可能满足（E28 永不触发），故保留拦截；其他组合在下发前拦截，返回退出码 `2`（常量 `k_trigger_max_edge_conditions`，出处 `DL16_PROTOCOL.md` §12.1 E28）。
+- 采集成功 JSON 与 `.meta.json` 中，`--trigger` 非 none 时输出 `"trigger_source": "hardware"`；`--trigger none`（含 Stream 模式）不输出该字段。
 
 ### 4.6 采样率档位（离散，不支持任意 Hz）
 | 序号 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
@@ -253,14 +258,15 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
   "config": {"mode": "buffer", "sample_rate_hz": 20000000, "requested_samples": 1000000,
              "channels": [0, 1], "threshold_v": 1.65, "actual_threshold_v": 1.7,
              "trigger": "0:rising,1:high", "pre_trigger_pct": 10, "rle_enabled": false},
-  "result": {"triggered": true, "trigger_sample_index": 100000, "captured_samples": 1000000,
+  "result": {"triggered": true, "trigger_sample_index": 100000, "trigger_source": "hardware",
+             "captured_samples": 1000000,
              "overflow": false, "elapsed_ms": 142,
              "output_bin": "/tmp/cap.bin", "output_meta": "/tmp/cap.bin.meta.json"},
   "summary": {"0": {"edges": 2000, "idle_level": 0, "freq_hz_median": 100000.0, "duty_pct_median": 30.0,
                     "high_ns": {"min": 2950, "max": 3050}, "low_ns": {"min": 6950, "max": 7050}, "glitches": 0}}
 }
 ```
-失败示例沿用 v1.0（`TRIGGER_TIMEOUT`，退出码 4）。
+失败示例沿用 v1.0（`TRIGGER_TIMEOUT`，退出码 4）。`result.trigger_source` 仅在 `--trigger` 非 none 时出现（值恒为 `"hardware"`，见 4.5）；`--trigger none` 时无该字段。
 
 ---
 
@@ -271,7 +277,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 | 需求编号 | 级别 | 条款 |
 | :--- | :--- | :--- |
 | `REQ-STOR-01` | `MUST` | `<bin-path>` 每个采样占 `uint16_t`（小端），`bit n` 对应 `CHn`，未启用的通道位恒为 0。从按通道打包的位流（带比特内偏移 `0..7`）分块转置成 `u16` 切片的纯函数放在 `proto/transpose`，并做单测（16 通道全开、单通道、非连续通道、非零位偏移、跨分块边界）。 |
-| `REQ-STOR-02` | `MUST` | `<bin-path>.meta.json` 的字段：`format:"u16_le_bitmask"`、`sample_rate_hz`、`captured_samples`、`trigger_sample_index`、`triggered`、`enabled_channels`、`threshold_v`、`actual_threshold_v`、`mode`、`rle_enabled`、`overflow`、`device`、`timestamp_utc`、`bin_sha256`、`atk_cli_version`。 |
+| `REQ-STOR-02` | `MUST` | `<bin-path>.meta.json` 的字段：`format:"u16_le_bitmask"`、`sample_rate_hz`、`captured_samples`、`trigger_sample_index`、`triggered`、`trigger_source`（可选：仅 `--trigger` 非 none 时输出，值恒为 `"hardware"`，见 4.5；读取端 MUST 兼容该字段存在或缺失）、`enabled_channels`、`threshold_v`、`actual_threshold_v`、`mode`、`rle_enabled`、`overflow`、`device`、`timestamp_utc`、`bin_sha256`、`atk_cli_version`。 |
 | `REQ-STOR-03` | `MUST` | 双文件同目录原子写：先流式分块转置写入 `<bin-path>.tmp`（同时流式计算 SHA-256）→ `fflush` 并校验总字节数 `== captured_samples × 2` → `fsync`（经 `src/core/sys_posix.*`）→ `rename` 为 `<bin-path>`；随后写 `<bin-path>.meta.json.tmp` → `fflush` → `fsync` → `rename` 为 `<bin-path>.meta.json`。失败或中断时清理遗留 `.tmp`；只有 `<bin-path>` 没有 `<bin-path>.meta.json` 的文件视为不完整，分析命令读到时返回退出码 `6`（`CORRUPT_INPUT`）。 |
 | `REQ-STOR-04` | `MUST` | 分析与导出命令（`stats`/`inspect`/`export`）读入时校验：文件长度严格等于 `captured_samples × 2`、`trigger_sample_index < captured_samples`（`captured_samples > 0` 时），以及 `bin_sha256`（SHA-256 校验可用 `--no-verify` 跳过）。不满足时返回退出码 `6`（`CORRUPT_INPUT`）。 |
 
@@ -354,7 +360,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 | :--- | :--- | :--- |
 | HIL-01 | `list --json` | 退出码 0，`model` 与 S1 抓包冻结值一致（普通版 `level==0`），`usb_path` 与 sysfs 中的设备名一致 |
 | HIL-02 | PWM0 = 100 kHz / 30%；`capture --out /tmp/h2.bin --rate 20M --samples 1M --channels 0 --trigger 0:rising --pre-trigger 10 --json` | 退出码 0；频率误差 ≤ 1%；占空比误差 ≤ 2%；`trigger_sample_index == 100000`，且 `inspect --from -1us --to 1us` 显示 t=0 处 ±1 个采样内有 CH0 上升沿 |
-| HIL-03 | PWM0 = 50 kHz / 50%，PWM1 = 1 kHz / 50%；`--channels 0,1 --trigger 0:falling,1:high` | 退出码 0；t=0 处 CH0 为下降沿且 CH1 为 1。**同时用本用例冻结 4.5 的 AND/OR 语义** |
+| HIL-03 | PWM0 = 50 kHz / 50%，PWM1 = 1 kHz / 50%；`--channels 0,1 --trigger 0:falling,1:high` | 退出码 0；t=0 处 CH0 为下降沿且 CH1 为 1。**同时用本用例冻结 4.5 的 AND/OR 语义**（注：PWM1→CH1 已实测连通，2026-12-02 `DL16_PROTOCOL.md` §12.1；AND 语义已由 §12.1 E26/E27 冻结，本用例按原样执行以回归验证 AND 编码） |
 | HIL-04 | 关闭 PWM0；`--channels 0 --trigger 0:rising --timeout-ms 1500` | 退出码严格为 4；进程总耗时在 1500–3500 ms 之间（含握手与清理）；`error.code == TRIGGER_TIMEOUT` |
 | HIL-05 | 紧接 HIL-04 执行，不插拔、不 `reset`，PWM0 = 10 kHz / 50% | HIL-04 → HIL-05 连续跑 5 轮，HIL-05 全部退出码 0，且首帧没有残留数据 |
 | HIL-06 | PWM0 = 10 MHz / 50%；`capture --out /tmp/h6.bin --rate 250M --samples 2M --json`（使用默认通道 `0-15` 与默认 `--trigger none`） | 退出码 0；`triggered == false`；`trigger_sample_index == 0`；CH0 频率误差 ≤ 1%，占空比误差 ≤ 5% |
@@ -406,7 +412,7 @@ atk-cli/                          # 仓库根（独立 CMake 工程）
 ---
 
 ## 附录 A：待决问题与已决记录
-1. `[HIL-VERIFY]` 汇总：见 `docs/DL16_PROTOCOL.md` 第 11 节（V1–V12），实测结论见第 12 节。V6、V7、V9、V11 已在 Gate 2 实测确认（2026-12-02）；V1、V2 部分确认。阈值默认值暂定 `1.6 V`（对应上游 3.3V CMOS 预设），在 Gate 2 确认。
+1. `[HIL-VERIFY]` 汇总：见 `docs/DL16_PROTOCOL.md` 第 11 节（V1–V12），实测结论见第 12 节。V3、V4、V6、V7、V9、V11 已在 Gate 2 实测确认（2026-12-02，V3/V4 见 §12.1：多条件 AND、等待期 order=5 恒等于 `pre`）；V1、V2 部分确认。阈值默认值暂定 `1.6 V`（对应上游 3.3V CMOS 预设），在 Gate 2 确认。
 2. 已决（v1.2）：summary 默认不输出；设备选择用 USB 端口路径；Stream 超限时报错退出。
 4. 已决（v1.5）：握手发 `0x87 0` → `0x87 1`（与上游一致），清理流程不发 `0x87 0`；不需要 `capture --pwm0/--pwm1`。
 3. 已决（v1.4）：流式分块转置落盘（取消全量 `u16` 内存缓冲），`SealGuard` 仅包裹采集热路径；DL16 Plus（`level==1`）允许按普通版上限采集；`--channels` 默认 `0-15`、`--trigger` 默认 `none`，无触发时 `trigger_sample_index` 固定为 `0`。

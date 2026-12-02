@@ -505,6 +505,10 @@ void write_capture_json(const OutputConfig& out_cfg, const capture::ValidatedCap
     writer.begin_object();
     writer.field_bool("triggered", result.triggered);
     writer.field_uint("trigger_sample_index", result.trigger_sample_index);
+    // SPEC §4.5（DL16_PROTOCOL.md §12.1 冻结）：--trigger 非 none 即硬件触发采集。
+    if (!config.immediate_trigger) {
+        writer.field_string("trigger_source", "hardware");
+    }
     writer.field_uint("captured_samples", result.captured_samples);
     writer.field_bool("overflow", result.overflow);
     writer.field_uint("elapsed_ms", result.elapsed_ms);

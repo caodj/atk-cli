@@ -78,6 +78,8 @@ struct CaptureMetadata {
     std::uint64_t captured_samples{0ULL};
     std::uint64_t trigger_sample_index{0ULL};
     bool triggered{false};
+    // 可选字段 trigger_source：缺失（旧版 .meta.json 或 --trigger none）时为 false。
+    bool hardware_trigger{false};
     std::array<std::uint8_t, proto::k_channel_count> enabled_channels{};
     std::uint8_t enabled_channel_count{0U};
     std::uint16_t enabled_channel_mask{0U};

@@ -197,13 +197,18 @@ void test_config_0x11_payload() {
 }
 
 void test_trigger_0x12_encoding() {
-    // HIL-02：仅 CH0 启用且上升沿，等待触发
+    // 冻结载荷长度（DL16_PROTOCOL.md §7.3 / §12.1）：恰为 10 字节
+    atk::test::check(atk::proto::k_trigger_payload_len == 10U, "0x12 payload must be 10 bytes");
+
+    // HIL-02：仅 CH0 启用且上升沿，等待触发（字节 8=0、字节 9=0）
     const std::array<atk::proto::TriggerTerm, 1U> hil02 = {{
         {.channel = 0U, .condition = atk::proto::TriggerCondition::rising},
     },};
     const auto res_hil02 = atk::proto::encode_trigger_payload(0x0001U, hil02, false);
     atk::test::check(res_hil02.has_value(), "HIL-02 trigger must encode");
+    atk::test::check(res_hil02->size() == 10U, "HIL-02 payload length == 10");
     atk::test::check(res_hil02->at(0) == 0x90U && res_hil02->at(8) == 0U, "HIL-02 bytes match");
+    atk::test::check(res_hil02->at(9) == 0U, "byte 9 is always 0");
 
     // 多通道合法组合：1 个边沿 + 2 个电平 + 1 个启用但无条件（don't care = 1111）
     const std::array<atk::proto::TriggerTerm, 3U> combo = {{
@@ -216,8 +221,13 @@ void test_trigger_0x12_encoding() {
     atk::test::check(res_combo->at(0) == 0xACU, "ch0 falling + ch1 high");
     atk::test::check(res_combo->at(1) == static_cast<std::uint8_t>((8U << 4U) | 0x0FU),
                      "ch2 low + ch3 dont_care");
+    bool disabled_nibbles_zero = true;
+    for (std::size_t byte_idx = 2U; byte_idx <= 7U; ++byte_idx) {
+        disabled_nibbles_zero = disabled_nibbles_zero && res_combo->at(byte_idx) == 0U;
+    }
+    atk::test::check(disabled_nibbles_zero, "disabled channels encode to nibble 0x0");
 
-    // 立即采集（--trigger none）
+    // 立即采集（--trigger none）：字节 8=1、字节 9=0，启用通道半字节全为 0xF
     const auto res_imm = atk::proto::encode_trigger_payload(0x0003U, {}, true);
     atk::test::check(res_imm.has_value() && res_imm->at(0) == 0xFFU && res_imm->at(8) == 1U,
                      "immediate mode sets byte8=1 and enabled nibbles to 0xF");
@@ -246,6 +256,35 @@ void test_trigger_0x12_encoding() {
     },};
     atk::test::check(!atk::proto::encode_trigger_payload(0x0001U, disabled_ch, false).has_value(),
                      "trigger on disabled channel must be rejected");
+}
+
+// §12.1 冻结语义的补充覆盖：条件半字节冻结值、字节 9、退化态拦截。
+void test_trigger_0x12_frozen_semantics() {
+    // 条件半字节冻结值（§12.1）：either=0xB（双沿，复测有效）、falling=0xA
+    const std::array<atk::proto::TriggerTerm, 1U> either_ch0 = {{
+        {.channel = 0U, .condition = atk::proto::TriggerCondition::either},
+    },};
+    const auto res_either = atk::proto::encode_trigger_payload(0x0001U, either_ch0, false);
+    atk::test::check(res_either.has_value() && res_either->at(0) == 0xB0U,
+                     "either nibble is frozen to 0xB");
+    const std::array<atk::proto::TriggerTerm, 1U> falling_ch0 = {{
+        {.channel = 0U, .condition = atk::proto::TriggerCondition::falling},
+    },};
+    const auto res_falling = atk::proto::encode_trigger_payload(0x0001U, falling_ch0, false);
+    atk::test::check(res_falling.has_value() && res_falling->at(0) == 0xA0U,
+                     "falling nibble is frozen to 0xA");
+
+    // 立即采集：恰为 10 字节，字节 8=1、字节 9=0
+    const auto res_imm = atk::proto::encode_trigger_payload(0x0003U, {}, true);
+    atk::test::check(res_imm.has_value() && res_imm->size() == 10U,
+                     "immediate mode payload length == 10");
+    atk::test::check(res_imm.has_value() && res_imm->at(9) == 0U, "byte 9 is always 0 (immediate)");
+
+    // 拦截：16 个半字节全部为 0 的载荷（§12.1 E21..E24 退化态，不下发）
+    atk::test::check(!atk::proto::encode_trigger_payload(0x0000U, {}, true).has_value(),
+                     "all-zero nibble payload (immediate) must be rejected");
+    atk::test::check(!atk::proto::encode_trigger_payload(0x0000U, {}, false).has_value(),
+                     "all-zero nibble payload (waiting) must be rejected");
 }
 
 void test_pwm_0x17_encoding() {
@@ -400,6 +439,7 @@ int main() {
     test_sample_rate_table();
     test_config_0x11_payload();
     test_trigger_0x12_encoding();
+    test_trigger_0x12_frozen_semantics();
     test_pwm_0x17_encoding();
     test_mcu_and_order2_4_5_6_decoders();
     test_order3_and_readout_timeout();

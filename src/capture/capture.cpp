@@ -636,6 +636,8 @@ finalize_output_files(const ValidatedCaptureConfig& config, const proto::Channel
         .captured_samples = result.captured_samples,
         .trigger_sample_index = result.trigger_sample_index,
         .triggered = result.triggered,
+        // SPEC §4.5/§6：--trigger 非 none（等待硬件触发）时落盘 trigger_source=hardware。
+        .hardware_trigger = !config.immediate_trigger,
         .enabled_channels = config.enabled_channels_span(),
         .threshold_v = static_cast<double>(config.threshold_uv) /
                        static_cast<double>(proto::k_decimal_micro_scale),

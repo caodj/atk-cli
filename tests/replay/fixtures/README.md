@@ -72,6 +72,8 @@ sudo dumpcap -i usbmonN -s 0 -w <场景>.pcapng   # 例：-i usbmon1
 
 在真机抓包补入前，以下 4 个合成 `.frames` 文件用于 Gate 1 的单元/进程级回放验收：
 
+> **2026-12-02 重新生成说明**：硬件触发编码冻结（`DL16_PROTOCOL.md` §7.3 / §12.1）后，4 个 fixture 中的 `0x12` OUT 帧已按 10 字节新载荷重新生成——去交织后把 9 字节载荷补第 10 字节 `0x00`、内层长度字节 `0x0A`→`0x0B`、按 §2.3 CRC32（初值 0、异或 `0xFFFFFFFF`）重算并重新交织；上行 IN 记录与期望结果未做任何改动。生成方式：脚本读入 `.frames` → `convert_to_pc` 反交织 → 定位 `0A 12` 内层帧 → 修补载荷/长度/CRC → `convert_to_device` 重新交织 → 原地写回（各行时间戳、端点、状态与长度不变）。
+
 | 文件名 | 场景 | 关键配置与校验点 |
 | :--- | :--- | :--- |
 | `synth_buffer_non_rle_offset.frames` | Buffer 非 RLE 边沿触发（非零位偏移） | `--mode buffer --rate 20M --samples 400 --channels 0,3,8,15 --threshold 1.65 --trigger 0:rising --pre-trigger 10 --rle off`；覆盖非连续通道、阈值量化 `1.7 V`、`skip_bits = 75`（`9 B + 3 bit`）移位对齐 |

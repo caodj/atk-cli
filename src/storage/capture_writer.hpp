@@ -55,6 +55,9 @@ struct CaptureMetaParams {
     std::uint64_t captured_samples{0ULL};
     std::uint64_t trigger_sample_index{0ULL};
     bool triggered{false};
+    // 硬件触发来源（SPEC §4.5 / §6）：--trigger 非 none 时置 true，落盘为
+    // "trigger_source":"hardware"；--trigger none（含 Stream）时不输出该字段。
+    bool hardware_trigger{false};
     std::span<const std::uint8_t> enabled_channels;
     double threshold_v{0.0};
     double actual_threshold_v{0.0};

@@ -18,10 +18,6 @@ namespace atk::proto::provisional {
 // Gate 2 实测（DL16 普通版，FPGA 2.22）型号字段恰为 "DL16"；Plus 版字面量仍未知。
 inline constexpr std::string_view k_expected_model_substring = "DL16";
 
-// SPEC §4.5（DL16_PROTOCOL.md §7.3 / V3）：
-// 多通道触发 AND/OR 与多边沿语义待 S5 抓包冻结，冻结前最多允许 1 个边沿条件。
-inline constexpr std::size_t k_max_edge_trigger_conditions = 1U;
-
 // SPEC §4.4 / §7.2（DL16_PROTOCOL.md §7.1 / §11 V12）：
 // Stream 模式 0x11 帧 bytes 8-12 暂定 pre=0，待 S8 抓包验证。
 inline constexpr std::uint64_t k_stream_pre_trigger_depth = 0ULL;

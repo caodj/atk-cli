@@ -42,6 +42,15 @@ inline constexpr std::uint32_t k_crc32_poly = 0xEDB88320U;       // DL16_PROTOCO
 inline constexpr std::uint32_t k_crc32_init = 0x00000000U;       // DL16_PROTOCOL.md §2.3 (初值为 0)
 inline constexpr std::uint32_t k_crc32_final_xor = 0xFFFFFFFFU;  // DL16_PROTOCOL.md §2.3
 
+// --- 0x12 条件半字节冻结值（DL16_PROTOCOL.md §7.3 / §12.1；bit3=使能、bit2=高、bit1=下降沿、bit0=上升沿）---
+inline constexpr std::uint8_t k_trigger_nibble_low = 0x8U;       // 低电平
+inline constexpr std::uint8_t k_trigger_nibble_rising = 0x9U;    // 上升沿
+inline constexpr std::uint8_t k_trigger_nibble_falling = 0xAU;   // 下降沿
+inline constexpr std::uint8_t k_trigger_nibble_either = 0xBU;    // 双沿（either，Master 2026-12-02 复测有效）
+inline constexpr std::uint8_t k_trigger_nibble_high = 0xCU;      // 高电平
+inline constexpr std::uint8_t k_trigger_nibble_dont_care = 0xFU; // 启用但无条件（恒真，直通回传）
+inline constexpr std::uint8_t k_trigger_nibble_disabled = 0x0U;  // 未启用（不采集、不回传）
+
 // --- 允许使用的 MCU 指令码（DL16_PROTOCOL.md §4.1）---
 inline constexpr std::uint8_t k_mcu_op_version = 0x81U;          // DL16_PROTOCOL.md §4.1
 inline constexpr std::uint8_t k_mcu_op_reset_state = 0x87U;      // DL16_PROTOCOL.md §4.1
@@ -86,7 +95,7 @@ inline constexpr std::uint8_t k_stream_complete_overflow = 1U;   // DL16_PROTOCO
 // --- 通道、配置、触发、采样率与 PWM 常量（DL16_PROTOCOL.md §6, §7, §9）---
 inline constexpr std::size_t k_channel_count = 16U;              // DL16_PROTOCOL.md §7.2, §7.3
 inline constexpr std::size_t k_config_payload_len = 13U;         // DL16_PROTOCOL.md §7.1
-inline constexpr std::size_t k_trigger_payload_len = 9U;         // DL16_PROTOCOL.md §7.3
+inline constexpr std::size_t k_trigger_payload_len = 10U;        // DL16_PROTOCOL.md §7.3（Gate 2 §12.1 冻结）
 inline constexpr std::size_t k_pwm_enable_payload_len = 9U;      // DL16_PROTOCOL.md §9
 inline constexpr std::size_t k_pwm_disable_payload_len = 1U;     // DL16_PROTOCOL.md §9
 inline constexpr std::uint8_t k_mode_buffer_bit = static_cast<std::uint8_t>(1U << 7U); // DL16_PROTOCOL.md §7.1 bit7
@@ -98,8 +107,13 @@ inline constexpr std::int64_t k_threshold_min_uv = -5'000'000;   // DL16_PROTOCO
 inline constexpr std::int64_t k_threshold_max_uv = 5'000'000;    // DL16_PROTOCOL.md §7.1 (+5.0 V)
 inline constexpr std::uint64_t k_u40_max = (1ULL << 40U) - 1ULL; // DL16_PROTOCOL.md §7.1
 inline constexpr std::uint8_t k_nibble_enable_bit = 0x08U;       // DL16_PROTOCOL.md §7.3 bit3
-inline constexpr std::uint8_t k_trigger_immediate_yes = 1U;      // DL16_PROTOCOL.md §7.3
-inline constexpr std::uint8_t k_trigger_immediate_no = 0U;       // DL16_PROTOCOL.md §7.3
+inline constexpr std::uint8_t k_trigger_immediate_yes = 1U;      // DL16_PROTOCOL.md §7.3 byte8=1（--trigger none，立即采集）
+inline constexpr std::uint8_t k_trigger_immediate_no = 0U;       // DL16_PROTOCOL.md §7.3 byte8=0（等待触发，AND 语义，§12.1）
+
+// [CLI] 策略：最多 1 个边沿条件 + 任意个电平条件（其余组合在下发前拦截，退出码 2）。
+// 依据 DL16_PROTOCOL.md §12.1（2026-12-02 冻结）：多条件为 AND（E26/E27），而边沿∧边沿
+// 要求两个边沿在同一采样同时出现，实际信号上几乎不可能满足（E28 永不触发），故保留拦截。
+inline constexpr std::size_t k_trigger_max_edge_conditions = 1U;
 
 inline constexpr std::size_t k_sample_rate_count = 14U;          // DL16_PROTOCOL.md §7.4
 inline constexpr std::uint8_t k_buffer_v1_max_rate_index = 11U;  // DL16_PROTOCOL.md §7.4 (普通版 0..11)

@@ -81,9 +81,12 @@ struct EncodedConfig {
 [[nodiscard]] std::expected<EncodedConfig, ProtoError>
 encode_config_payload(const CaptureConfigParams& params) noexcept;
 
-// --- 0x12 简单触发载荷（9 字节，SPEC §4.5、DL16_PROTOCOL.md §7.3）---
+// --- 0x12 简单触发载荷（10 字节，SPEC §4.5、DL16_PROTOCOL.md §7.3；
+// 10 字节长度、AND 语义与条件半字节值已由 Gate 2 §12.1 冻结）---
 
-// 枚举值与 DL16_PROTOCOL.md §7.3 3-bit 编码 [high, falling, rising] 一致。
+// 枚举值与 DL16_PROTOCOL.md §7.3 3-bit 编码 [high, falling, rising] 一致；
+// 加上使能位 bit3 后得到半字节冻结值：low=0x8、rising=0x9、falling=0xA、
+// either=0xB（双沿，§12.1 复测有效）、high=0xC、dont_care=0xF。
 enum class TriggerCondition : std::uint8_t {
     low = 0U,       // 000
     rising = 1U,    // 001
@@ -103,6 +106,10 @@ struct TriggerTerm {
            cond == TriggerCondition::either;
 }
 
+// 载荷布局：字节 0..7 每字节编码两个通道（偶数高半字节、奇数低半字节），
+// 未启用通道半字节为 0x0；字节 8：immediate ? 1 : 0；字节 9 恒为 0。
+// 拒绝 16 个半字节全部为 0 的载荷（DL16_PROTOCOL.md §12.1 E21..E24：设备进入
+// 不回传数据也永不完成的退化态）。
 [[nodiscard]] std::expected<std::array<std::uint8_t, k_trigger_payload_len>, ProtoError>
 encode_trigger_payload(std::uint16_t enabled_channel_mask, std::span<const TriggerTerm> terms,
                        bool immediate) noexcept;

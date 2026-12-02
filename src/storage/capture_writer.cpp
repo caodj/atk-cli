@@ -152,6 +152,10 @@ write_meta_tmp(const std::string& meta_tmp_path, const CaptureMetaParams& meta,
     writer.field_uint("captured_samples", meta.captured_samples);
     writer.field_uint("trigger_sample_index", meta.trigger_sample_index);
     writer.field_bool("triggered", meta.triggered);
+    // 可选溯源字段：仅在硬件触发采集时写出（读取端兼容存在/缺失）。
+    if (meta.hardware_trigger) {
+        writer.field_string("trigger_source", "hardware");
+    }
 
     writer.key("enabled_channels");
     writer.begin_array();

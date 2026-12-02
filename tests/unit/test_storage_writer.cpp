@@ -1,8 +1,9 @@
 // ============================================================================
 // storage/capture_writer 单测（准则 10 写出侧：REQ-STOR-01/02/03）
 //
-// 验证：跨分块流式转置、.bin 逐采样内容、.meta.json 全量 15 个字段、
-// 原子写入顺序（.tmp -> rename，meta 在 bin 之后）、失败/中断无残留 .tmp 或孤立 .bin。
+// 验证：跨分块流式转置、.bin 逐采样内容、.meta.json 全量 15 个必选字段与可选的
+// trigger_source 字段、原子写入顺序（.tmp -> rename，meta 在 bin 之后）、
+// 失败/中断无残留 .tmp 或孤立 .bin。
 // ============================================================================
 
 #include "check.hpp"
@@ -10,6 +11,7 @@
 #include "proto/codec.hpp"
 #include "proto/constants.hpp"
 #include "proto/transpose.hpp"
+#include "storage/capture_reader.hpp"
 #include "storage/capture_writer.hpp"
 #include "storage/sha256.hpp"
 
@@ -145,12 +147,14 @@ void verify_bin_and_meta(const std::filesystem::path& bin_path,
     }
 
     const std::string meta_json = read_all_text(meta_path);
-    const std::array<std::string_view, 15U> required_fields = {
+    const std::array<std::string_view, 16U> required_fields = {
         R"("format":"u16_le_bitmask")",
         R"("sample_rate_hz":20000000)",
         R"("captured_samples":1024)",
         R"("trigger_sample_index":100)",
         R"("triggered":true)",
+        // 硬件触发采集必须带 trigger_source（SPEC §6，本轮新增字段）
+        R"("trigger_source":"hardware")",
         R"("enabled_channels":[0,5])",
         R"("threshold_v":1.65)",
         R"("actual_threshold_v":1.7)",
@@ -182,6 +186,7 @@ void test_atomic_write_and_order(const std::filesystem::path& dir) {
         .captured_samples = 1024ULL,
         .trigger_sample_index = 100ULL,
         .triggered = true,
+        .hardware_trigger = true,
         .enabled_channels = channels,
         .threshold_v = 1.65,
         .actual_threshold_v = 1.7,
@@ -285,6 +290,54 @@ void test_failure_cleanup(const std::filesystem::path& dir) {
     run_injected_failure(dir / "fail_meta.bin", true);
 }
 
+// trigger_source 仅在硬件触发采集时写出（SPEC §5.3/§6）；读取端兼容存在/缺失。
+void test_trigger_source_presence(const std::filesystem::path& dir) {
+    std::vector<std::uint8_t> ch0_buf;
+    std::vector<std::uint8_t> ch5_buf;
+    std::array<atk::proto::ChannelBitStream, atk::proto::k_channel_count> streams{};
+    build_test_streams(ch0_buf, ch5_buf, streams);
+    const std::array<std::uint8_t, 2U> channels = {0U, 5U};
+
+    const auto write_case = [&](const std::filesystem::path& bin_path, bool hardware) {
+        const atk::storage::CaptureMetaParams meta{
+            .sample_rate_hz = 20'000'000ULL,
+            .captured_samples = 1024ULL,
+            .trigger_sample_index = hardware ? 100ULL : 0ULL,
+            .triggered = hardware,
+            .hardware_trigger = hardware,
+            .enabled_channels = channels,
+            .threshold_v = 1.6,
+            .actual_threshold_v = 1.6,
+            .mode = atk::proto::CaptureMode::buffer,
+            .rle_enabled = false,
+            .overflow = false,
+            .device = {.model = "ATK-DL16", .level = 0U, .mcu_fw = "2.3", .fpga_fw = "1.20",
+                       .usb = "2.0", .usb_path = "replay",},
+            .timestamp_utc = "2026-12-02T12:00:00Z",
+            .atk_cli_version = "0.1.0",
+        };
+        std::vector<std::uint16_t> chunk_buf(128U);
+        const auto res = atk::storage::write_capture_files(bin_path.string(), streams, meta,
+                                                           chunk_buf, nullptr);
+        atk::test::check(res.has_value(), "trigger_source case must write");
+        return read_all_text(std::filesystem::path{bin_path.string() + ".meta.json"});
+    };
+
+    const std::string hw_json = write_case(dir / "ts_hw.bin", true);
+    atk::test::check(hw_json.contains(R"("trigger_source":"hardware")"),
+                     "hardware capture meta must contain trigger_source");
+    const auto hw_meta = atk::storage::parse_meta_json(hw_json);
+    atk::test::check(hw_meta.has_value() && hw_meta->hardware_trigger,
+                     "reader must expose trigger_source=hardware");
+
+    const std::string none_json = write_case(dir / "ts_none.bin", false);
+    atk::test::check(!none_json.contains("trigger_source"),
+                     "--trigger none meta must not contain trigger_source");
+    const auto none_meta = atk::storage::parse_meta_json(none_json);
+    atk::test::check(none_meta.has_value() && !none_meta->hardware_trigger,
+                     "reader must tolerate missing trigger_source");
+}
+
 } // namespace
 
 int main() {
@@ -296,6 +349,7 @@ int main() {
 
     test_atomic_write_and_order(dir);
     test_failure_cleanup(dir);
+    test_trigger_source_presence(dir);
 
     std::filesystem::remove_all(dir);
     static_cast<void>(std::puts("test_storage_writer: ok"));

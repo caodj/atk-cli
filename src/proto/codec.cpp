@@ -25,6 +25,20 @@ constexpr std::array<std::uint64_t, k_sample_rate_count> k_sample_rates_hz = {
 
 constexpr std::uint64_t k_ns_per_second = 1'000'000'000ULL; // 纯单位换算常量（1 s = 10^9 ns），非协议常量
 
+// 条件半字节冻结值 = 使能位 + 3-bit 枚举，编译期校验两者一致（DL16_PROTOCOL.md §7.3 / §12.1）。
+static_assert((k_nibble_enable_bit | static_cast<unsigned>(TriggerCondition::low)) ==
+              k_trigger_nibble_low);
+static_assert((k_nibble_enable_bit | static_cast<unsigned>(TriggerCondition::rising)) ==
+              k_trigger_nibble_rising);
+static_assert((k_nibble_enable_bit | static_cast<unsigned>(TriggerCondition::falling)) ==
+              k_trigger_nibble_falling);
+static_assert((k_nibble_enable_bit | static_cast<unsigned>(TriggerCondition::either)) ==
+              k_trigger_nibble_either);
+static_assert((k_nibble_enable_bit | static_cast<unsigned>(TriggerCondition::high)) ==
+              k_trigger_nibble_high);
+static_assert((k_nibble_enable_bit | static_cast<unsigned>(TriggerCondition::dont_care)) ==
+              k_trigger_nibble_dont_care);
+
 [[nodiscard]] std::uint8_t& byte_at(std::span<std::uint8_t> buf, std::size_t idx) noexcept {
     return buf.subspan(idx, 1U).front();
 }
@@ -86,7 +100,7 @@ void write_u40_le(std::span<std::uint8_t> dst, std::size_t offset, std::uint64_t
     seen_mask = static_cast<std::uint16_t>(seen_mask | ch_bit);
     if (is_edge_condition(term.condition)) {
         ++edge_count;
-        if (edge_count > provisional::k_max_edge_trigger_conditions) {
+        if (edge_count > k_trigger_max_edge_conditions) {
             return false;
         }
     }
@@ -261,26 +275,36 @@ encode_trigger_payload(std::uint16_t enabled_channel_mask, std::span<const Trigg
     const auto& conds = *conds_res;
 
     std::array<std::uint8_t, k_trigger_payload_len> payload{};
+    bool any_enabled_nibble = false;
     for (std::size_t pair_idx = 0U; pair_idx < 8U; ++pair_idx) {
         const std::size_t even_ch = pair_idx * 2U;
         const std::size_t odd_ch = even_ch + 1U;
 
-        unsigned high_nibble = 0U;
+        unsigned high_nibble = k_trigger_nibble_disabled;
         if ((enabled_channel_mask & static_cast<std::uint16_t>(1U << even_ch)) != 0U) {
-            high_nibble =
-                static_cast<unsigned>(k_nibble_enable_bit) | static_cast<unsigned>(conds.at(even_ch));
+            high_nibble = static_cast<unsigned>(k_nibble_enable_bit) |
+                          static_cast<unsigned>(conds.at(even_ch));
+            any_enabled_nibble = true;
         }
 
-        unsigned low_nibble = 0U;
+        unsigned low_nibble = k_trigger_nibble_disabled;
         if ((enabled_channel_mask & static_cast<std::uint16_t>(1U << odd_ch)) != 0U) {
-            low_nibble =
-                static_cast<unsigned>(k_nibble_enable_bit) | static_cast<unsigned>(conds.at(odd_ch));
+            low_nibble = static_cast<unsigned>(k_nibble_enable_bit) |
+                         static_cast<unsigned>(conds.at(odd_ch));
+            any_enabled_nibble = true;
         }
 
         payload.at(pair_idx) = static_cast<std::uint8_t>((high_nibble << 4U) | low_nibble);
     }
 
+    // DL16_PROTOCOL.md §12.1（E21..E24）：16 个半字节全部为 0 的载荷会让设备
+    // 立即开始采集、progress 爬升但不回传数据也永不完成（退化态），禁止下发。
+    if (!any_enabled_nibble) {
+        return std::unexpected(ProtoError::unsupported_trigger);
+    }
+
     payload.at(8) = immediate ? k_trigger_immediate_yes : k_trigger_immediate_no;
+    payload.at(9) = 0U; // 字节 9 恒为 0（DL16_PROTOCOL.md §7.3 / §12.1 官方样本）
     return payload;
 }
 
