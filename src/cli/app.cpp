@@ -39,7 +39,7 @@ constexpr std::string_view k_global_usage =
     "  capture    capture digital channels to .bin + .meta.json\n"
     "  stats      compute per-channel timing statistics\n"
     "  inspect    inspect signal edges in a time window\n"
-    "  export     export capture to VCD or sigrok .sr (deferred to Gate 3)\n"
+    "  export     export capture to VCD or sigrok .sr\n"
     "\n"
     "global options:\n"
     "  -h, --help      show this message (or '<command> --help')\n"
@@ -48,11 +48,6 @@ constexpr std::string_view k_global_usage =
     "common command options:\n"
     "  --json                             emit a single JSON object on stdout\n"
     "  --log-level <error|warn|info|debug>  stderr log verbosity (default: warn)\n";
-
-constexpr std::string_view k_export_help =
-    "usage: atk-cli export --in <bin-path> --format vcd|sr --out <path> [options]\n"
-    "\n"
-    "note: export is deferred to Gate 3 (docs/SPEC.md section 8).\n";
 
 [[nodiscard]] std::string_view log_level_tag(LogLevel level) noexcept {
     switch (level) {
@@ -82,51 +77,6 @@ constexpr std::string_view k_export_help =
     }
     return resolved;
 }
-
-[[nodiscard]] ExitCode run_deferred_command(std::string_view command, std::string_view reason,
-                                            std::string_view help_text,
-                                            std::span<const std::string_view> args,
-                                            const CliContext& ctx) noexcept {
-    bool has_json = false;
-    bool has_help = false;
-    detail::scan_common_flags(args, has_json, has_help);
-    if (has_help) {
-        detail::write_text(help_text, ctx.out);
-        return ExitCode::ok;
-    }
-
-    detail::OutputConfig out_cfg{
-        .json = has_json,
-        .log_level = LogLevel::warn,
-        .out = ctx.out,
-        .err = ctx.err,
-    };
-
-    for (std::size_t idx = 0U; idx < args.size(); ++idx) {
-        std::string_view name;
-        std::optional<std::string_view> inline_val;
-        detail::split_option(detail::arg_at(args, idx), name, inline_val);
-        if (name == "--log-level") {
-            const auto val = detail::consume_option_value(args, idx, inline_val, name);
-            if (!val.has_value()) {
-                detail::emit_error(out_cfg, command, val.error());
-                return ExitCode::invalid_args;
-            }
-            const auto parsed = detail::parse_log_level(*val);
-            if (!parsed.has_value()) {
-                detail::emit_error(out_cfg, command, parsed.error());
-                return ExitCode::invalid_args;
-            }
-            out_cfg.log_level = *parsed;
-        }
-    }
-
-    const auto err = detail::make_error(ErrorCode::invalid_args, reason,
-                                        "see docs/SPEC.md section 8 for gate schedule");
-    detail::emit_error(out_cfg, command, err);
-    return ExitCode::invalid_args;
-}
-
 
 // SPEC §5.2 第 0 条：单台设备可省略 --device；多台未指定返回 AMBIGUOUS_DEVICE 并列出候选。
 [[nodiscard]] std::expected<std::string, capture::CaptureError>
@@ -470,8 +420,7 @@ ExitCode run_cli(std::span<const std::string_view> args, const CliContext& ctx) 
         return detail::run_pwm_command(sub_args, resolved);
     }
     if (command == "export") {
-        return run_deferred_command("export", "export subcommand is deferred to Gate 3",
-                                    k_export_help, sub_args, resolved);
+        return detail::run_export_command(sub_args, resolved);
     }
     if (command == "stats") {
         return detail::run_stats_command(sub_args, resolved);

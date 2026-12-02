@@ -140,6 +140,7 @@ add_library(atk_storage STATIC
     src/storage/sha256.cpp
     src/storage/capture_writer.cpp
     src/storage/capture_reader.cpp
+    src/storage/export_format.cpp
 )
 atk_configure_target(atk_storage)
 target_include_directories(atk_storage PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -169,6 +170,7 @@ add_library(atk_cli_app STATIC
     src/cli/cmd_capture.cpp
     src/cli/cmd_device.cpp
     src/cli/cmd_analyze.cpp
+    src/cli/cmd_export.cpp
 )
 atk_configure_target(atk_cli_app)
 target_include_directories(atk_cli_app PUBLIC ${PROJECT_SOURCE_DIR}/src)

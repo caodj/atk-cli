@@ -81,6 +81,9 @@ void write_channel_stats_text(const OutputConfig& cfg,
 [[nodiscard]] ExitCode run_inspect_command(std::span<const std::string_view> args,
                                            const CliContext& ctx) noexcept;
 
+[[nodiscard]] ExitCode run_export_command(std::span<const std::string_view> args,
+                                          const CliContext& ctx) noexcept;
+
 [[nodiscard]] ExitCode run_list_command(std::span<const std::string_view> args,
                                         const CliContext& ctx) noexcept;
 

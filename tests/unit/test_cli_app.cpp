@@ -326,10 +326,10 @@ void test_help_version_and_deferred() {
     const auto exp_res = invoke_cmdline("export --json");
     atk::test::check(exp_res.exit_code == atk::cli::ExitCode::invalid_args &&
                          exp_res.total_factory_calls() == 0U,
-                     "deferred export exits 2 without touching factory");
+                     "export missing required args exits 2 without touching factory");
     assert_single_json_line(exp_res.out_text);
     atk::test::check(exp_res.out_text.contains("\"INVALID_ARGS\""), "export error code");
-    atk::test::check(exp_res.out_text.contains("Gate 3"), "export mentions Gate 3");
+    atk::test::check(!exp_res.out_text.contains("Gate 3"), "export is no longer deferred");
 
     for (const std::string_view bad_analyze : {
              "stats --json",

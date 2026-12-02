@@ -155,12 +155,13 @@ assert_non_empty("${ehint}" "error hint non-empty")
 assert_contains("${err}" "[error]" "stderr carries error log in --json mode")
 
 # export / reset / pwm 进程级检查
+# export 输入缺失 -> 6 CORRUPT_INPUT（Gate 3 已实现离线导出）
 execute_process(COMMAND "${BIN}" export --in "${WORK_DIR}/a.bin" --format vcd --out "${WORK_DIR}/a.vcd" --json
     RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
-assert_eq("${rc}" "2" "export deferred exit 2")
-assert_single_json_stdout("${out}" "export json")
+assert_eq("${rc}" "6" "export missing input exit 6")
+assert_single_json_stdout("${out}" "export missing input json")
 string(JSON ecode GET "${out}" error code)
-assert_eq("${ecode}" "INVALID_ARGS" "export error code")
+assert_eq("${ecode}" "CORRUPT_INPUT" "export missing input error code")
 
 execute_process(COMMAND "${BIN}" pwm --ch 0 --freq 20M --duty 1 --enable --json
     RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
@@ -314,6 +315,89 @@ endif()
 if(insp_total GREATER 3)
     assert_eq("${insp_trunc}" "ON" "inspect truncated true when total > limit")
 endif()
+
+# ----------------------------------------------------------------------------
+# Gate 3 离线导出（SPEC §5.2 第 7 项）：对 replay 产出的 f1.bin 端到端验证
+# ----------------------------------------------------------------------------
+
+# VCD：全捕获窗口（无 --from/--to），字段齐备的单对象 JSON + 确定性文件内容
+set(f1_vcd "${WORK_DIR}/f1.vcd")
+execute_process(COMMAND "${BIN}" export --in "${f1_bin}" --format vcd --out "${f1_vcd}" --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+assert_eq("${rc}" "0" "export vcd exit 0")
+assert_single_json_stdout("${out}" "export vcd json")
+string(JSON exp_fmt GET "${out}" format)
+string(JSON exp_out GET "${out}" output)
+string(JSON exp_bytes GET "${out}" bytes_written)
+string(JSON exp_samples GET "${out}" exported_samples)
+string(JSON exp_rate GET "${out}" sample_rate_hz)
+string(JSON exp_wfrom GET "${out}" window from_sample)
+string(JSON exp_wto GET "${out}" window to_sample)
+assert_eq("${exp_fmt}" "vcd" "export vcd format field")
+assert_eq("${exp_out}" "${f1_vcd}" "export vcd output field")
+assert_eq("${exp_samples}" "400" "export vcd exported_samples")
+assert_eq("${exp_rate}" "20000000" "export vcd sample_rate_hz")
+assert_eq("${exp_wfrom}" "0" "export vcd window from_sample")
+assert_eq("${exp_wto}" "399" "export vcd window to_sample")
+assert_exists("${f1_vcd}" "export vcd output exists")
+assert_not_exists("${f1_vcd}.tmp" "export vcd leaves no .tmp")
+file(SIZE "${f1_vcd}" f1_vcd_size)
+assert_eq("${f1_vcd_size}" "${exp_bytes}" "export vcd bytes_written equals file size")
+file(READ "${f1_vcd}" f1_vcd_text)
+assert_contains("${f1_vcd_text}" "$timescale 1ns $end" "export vcd timescale")
+assert_contains("${f1_vcd_text}" "$var wire 1 ! D0 $end" "export vcd names D0")
+assert_contains("${f1_vcd_text}" " D3 $end" "export vcd names D3")
+assert_contains("${f1_vcd_text}" " D8 $end" "export vcd names D8")
+assert_contains("${f1_vcd_text}" " D15 $end" "export vcd names D15")
+assert_contains("${f1_vcd_text}" "#0" "export vcd initial timestamp")
+assert_contains("${f1_vcd_text}" "#19950" "export vcd final timestamp (399*50ns)")
+
+# .sr：ZIP STORE 结构（本地头/中央目录/EOCD 签名）与 metadata 关键行（HEX 搜索）
+set(f1_sr "${WORK_DIR}/f1.sr")
+execute_process(COMMAND "${BIN}" export --in "${f1_bin}" --format sr --out "${f1_sr}" --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+assert_eq("${rc}" "0" "export sr exit 0")
+assert_single_json_stdout("${out}" "export sr json")
+string(JSON exp_srb GET "${out}" bytes_written)
+assert_exists("${f1_sr}" "export sr output exists")
+file(SIZE "${f1_sr}" f1_sr_size)
+assert_eq("${f1_sr_size}" "${exp_srb}" "export sr bytes_written equals file size")
+file(READ "${f1_sr}" f1_sr_hex HEX)
+assert_contains("${f1_sr_hex}" "504b0304" "export sr local header signature")
+assert_contains("${f1_sr_hex}" "504b0102" "export sr central dir signature")
+assert_contains("${f1_sr_hex}" "504b0506" "export sr eocd signature")
+assert_contains("${f1_sr_hex}" "6361707475726566696c653d6c6f6769632d31"
+    "export sr metadata capturefile=logic-1")
+assert_contains("${f1_sr_hex}" "746f74616c2070726f6265733d3136" "export sr metadata total probes=16")
+assert_contains("${f1_sr_hex}" "70726f626531363d443135" "export sr metadata probe16=D15")
+assert_contains("${f1_sr_hex}" "756e697473697a653d32" "export sr metadata unitsize=2")
+
+# EXCEEDS_MAX_BYTES：预测体积超限 -> 退出 2，无任何输出或 .tmp 残留
+set(sr_small_out "${WORK_DIR}/f1_small.sr")
+execute_process(COMMAND "${BIN}" export --in "${f1_bin}" --format sr --out "${sr_small_out}" --max-bytes 100 --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+assert_eq("${rc}" "2" "export sr exceeds max-bytes exit 2")
+assert_single_json_stdout("${out}" "export sr exceeds json")
+string(JSON ecode GET "${out}" error code)
+assert_eq("${ecode}" "EXCEEDS_MAX_BYTES" "export sr exceeds error code")
+assert_not_exists("${sr_small_out}" "export exceeds leaves no output")
+assert_not_exists("${sr_small_out}.tmp" "export exceeds leaves no .tmp")
+
+# 逆序窗口 -> 2；未启用通道 -> 2
+execute_process(COMMAND "${BIN}" export --in "${f1_bin}" --format vcd --out "${WORK_DIR}/f1_bad.vcd" --from 5us --to 1us --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+assert_eq("${rc}" "2" "export reversed window exit 2")
+assert_single_json_stdout("${out}" "export reversed json")
+string(JSON ecode GET "${out}" error code)
+assert_eq("${ecode}" "INVALID_ARGS" "export reversed error code")
+
+execute_process(COMMAND "${BIN}" export --in "${f1_bin}" --format sr --out "${WORK_DIR}/f1_ch.sr" --channels 1 --json
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+assert_eq("${rc}" "2" "export non-enabled channel exit 2")
+string(JSON ecode GET "${out}" error code)
+assert_eq("${ecode}" "INVALID_ARGS" "export non-enabled error code")
+assert_not_exists("${WORK_DIR}/f1_bad.vcd" "export reversed leaves no output")
+assert_not_exists("${WORK_DIR}/f1_ch.sr" "export non-enabled leaves no output")
 
 # 损坏输入进程级校验：缺失 .meta.json -> 6 CORRUPT_INPUT
 set(orphan_bin "${WORK_DIR}/orphan.bin")
