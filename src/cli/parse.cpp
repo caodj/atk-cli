@@ -339,38 +339,45 @@ std::expected<std::uint64_t, ParseError> parse_capacity_bytes(std::string_view t
     return scale_decimal_pow10(body, *pow10);
 }
 
-std::expected<double, ParseError> parse_decimal_double(std::string_view text,
-                                                       bool allow_negative) noexcept {
+std::expected<std::int64_t, ParseError> parse_decimal_micro(std::string_view text,
+                                                            bool allow_negative) noexcept {
     if (text.empty()) {
         return std::unexpected(ParseError::empty);
     }
     if (text.size() > k_max_decimal_text_len) {
         return std::unexpected(ParseError::overflow);
     }
+
+    bool negative = false;
     std::string_view body = text;
     if (body.front() == '-') {
         if (!allow_negative) {
             return std::unexpected(ParseError::negative_not_allowed);
         }
+        negative = true;
         body.remove_prefix(1U);
     }
-    const auto parts = split_unsigned_decimal(body);
-    if (!parts.has_value()) {
-        return std::unexpected(parts.error());
+
+    const auto mag = scale_decimal_pow10(body, k_decimal_micro_pow10);
+    if (!mag.has_value()) {
+        return std::unexpected(mag.error());
     }
 
-    std::array<char, k_max_decimal_text_len + 1U> local_buf{};
-    std::ranges::copy(text, local_buf.begin());
-    double value = 0.0;
-    const auto res = std::from_chars(&local_buf.front(), &local_buf.at(text.size()), value,
-                                     std::chars_format::fixed);
-    if (res.ec == std::errc::result_out_of_range) {
+    if (!negative) {
+        if (*mag > static_cast<std::uint64_t>(k_i64_max)) {
+            return std::unexpected(ParseError::overflow);
+        }
+        return static_cast<std::int64_t>(*mag);
+    }
+
+    constexpr std::uint64_t k_i64_min_mag = static_cast<std::uint64_t>(k_i64_max) + 1ULL;
+    if (*mag > k_i64_min_mag) {
         return std::unexpected(ParseError::overflow);
     }
-    if (res.ec != std::errc{} || res.ptr != &local_buf.at(text.size()) || !std::isfinite(value)) {
-        return std::unexpected(ParseError::invalid_syntax);
+    if (*mag == k_i64_min_mag) {
+        return k_i64_min;
     }
-    return value;
+    return -static_cast<std::int64_t>(*mag);
 }
 
 std::expected<std::int64_t, ParseError> parse_time_ns(std::string_view text,

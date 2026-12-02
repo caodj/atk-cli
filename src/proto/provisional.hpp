@@ -26,9 +26,9 @@ inline constexpr std::uint64_t k_stream_pre_trigger_depth = 0ULL;
 
 // SPEC §4.7（DL16_PROTOCOL.md §9 / V9）：
 // PWM 基准时钟由上游公式推出为 200 MHz，待 HIL-02 实测频率误差确认。
-inline constexpr double k_pwm_clock_hz = 200'000'000.0;
+inline constexpr std::uint64_t k_pwm_clock_hz = 200'000'000ULL;
 
-// SPEC §5.2 第 4 项（capture 默认阈值 1.6 V，待确认对 3.3 V 目标板的兼容性）。
-inline constexpr double k_default_threshold_v = 1.6;
+// SPEC §5.2 第 4 项（capture 默认阈值 1.6 V = 1600000 uV，待确认对 3.3 V 目标板的兼容性）。
+inline constexpr std::int64_t k_default_threshold_uv = 1'600'000;
 
 } // namespace atk::proto::provisional

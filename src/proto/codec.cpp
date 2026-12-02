@@ -150,21 +150,26 @@ compute_overflow_skip_bits(const TriggerOffsetReply& reply,
 
 } // namespace
 
-std::expected<EncodedThreshold, ProtoError> encode_threshold(double volts) noexcept {
-    if (!std::isfinite(volts) || volts < k_threshold_min_v || volts > k_threshold_max_v) {
+std::expected<EncodedThreshold, ProtoError> encode_threshold(std::int64_t threshold_uv) noexcept {
+    if (threshold_uv < k_threshold_min_uv || threshold_uv > k_threshold_max_uv) {
         return std::unexpected(ProtoError::threshold_out_of_range);
     }
 
-    // 统一采用“远离 0 取整”（SPEC REQ-PROTO-03）
-    const long rounded_mag = std::lround(std::fabs(volts) * 10.0);
-    const auto magnitude = static_cast<std::uint8_t>(rounded_mag);
-    const bool is_negative = (volts < 0.0) && (magnitude > 0U);
+    // 统一采用“远离 0 精确十进制取整”（SPEC REQ-PROTO-03）
+    const std::uint64_t abs_uv = (threshold_uv < 0) ? static_cast<std::uint64_t>(-threshold_uv)
+                                                    : static_cast<std::uint64_t>(threshold_uv);
+    constexpr auto k_step_u64 = static_cast<std::uint64_t>(k_threshold_step_uv);
+    constexpr std::uint64_t k_half_step_u64 = k_step_u64 / 2ULL;
+    const auto magnitude = static_cast<std::uint8_t>((abs_uv + k_half_step_u64) / k_step_u64);
+    const bool is_negative = (threshold_uv < 0) && (magnitude > 0U);
     const auto wire_byte =
         is_negative ? static_cast<std::uint8_t>(k_threshold_neg_bit | magnitude) : magnitude;
-    const double actual_mag = static_cast<double>(magnitude) / 10.0;
-    const double actual_v = is_negative ? -actual_mag : actual_mag;
+    const std::int64_t signed_tenths =
+        is_negative ? -static_cast<std::int64_t>(magnitude) : static_cast<std::int64_t>(magnitude);
+    const std::int64_t actual_uv = signed_tenths * k_threshold_step_uv;
+    const double actual_v = static_cast<double>(signed_tenths) / 10.0;
 
-    return EncodedThreshold{.wire_byte = wire_byte, .actual_v = actual_v};
+    return EncodedThreshold{.wire_byte = wire_byte, .actual_uv = actual_uv, .actual_v = actual_v};
 }
 
 std::expected<SampleRateInfo, ProtoError>
@@ -212,7 +217,7 @@ encode_config_payload(const CaptureConfigParams& params) noexcept {
         return std::unexpected(ProtoError::invalid_argument);
     }
 
-    const auto threshold = encode_threshold(params.threshold_v);
+    const auto threshold = encode_threshold(params.threshold_uv);
     if (!threshold.has_value()) {
         return std::unexpected(threshold.error());
     }
@@ -239,6 +244,7 @@ encode_config_payload(const CaptureConfigParams& params) noexcept {
     encoded.payload.at(2) = rate->wire_code;
     write_u40_le(encoded.payload, 3U, params.depth);
     write_u40_le(encoded.payload, 8U, pre_depth);
+    encoded.actual_threshold_uv = threshold->actual_uv;
     encoded.actual_threshold_v = threshold->actual_v;
     encoded.pre_trigger_depth = pre_depth;
     encoded.rate_code = rate->wire_code;
@@ -279,30 +285,37 @@ encode_trigger_payload(std::uint16_t enabled_channel_mask, std::span<const Trigg
 }
 
 std::expected<EncodedPwmEnable, ProtoError>
-encode_pwm_enable(std::uint8_t channel, std::uint64_t freq_hz, double duty_pct) noexcept {
+encode_pwm_enable(std::uint8_t channel, std::uint64_t freq_hz,
+                  std::int64_t duty_micro_pct) noexcept {
     if (channel >= k_pwm_channel_count) {
         return std::unexpected(ProtoError::invalid_pwm);
     }
     if (freq_hz < k_pwm_freq_min_hz || freq_hz > k_pwm_freq_max_hz) {
         return std::unexpected(ProtoError::invalid_pwm);
     }
-    if (!std::isfinite(duty_pct) || duty_pct < k_pwm_duty_min_pct ||
-        duty_pct > k_pwm_duty_max_pct) {
+    if (duty_micro_pct < k_pwm_duty_min_micro_pct || duty_micro_pct > k_pwm_duty_max_micro_pct) {
         return std::unexpected(ProtoError::invalid_pwm);
     }
 
-    const long long period_ll =
-        std::llround(provisional::k_pwm_clock_hz / static_cast<double>(freq_hz));
-    if (period_ll <= 0) {
+    // period = round_half_away_from_zero(200e6 / freq_hz)，全程精确整数运算
+    const std::uint64_t period_quot = provisional::k_pwm_clock_hz / freq_hz;
+    const std::uint64_t period_rem = provisional::k_pwm_clock_hz % freq_hz;
+    const std::uint64_t period_u64 =
+        period_quot + (((period_rem * 2ULL) >= freq_hz) ? 1ULL : 0ULL);
+    if (period_u64 == 0ULL || period_u64 > std::numeric_limits<std::uint32_t>::max()) {
         return std::unexpected(ProtoError::invalid_pwm);
     }
-    const auto period = static_cast<std::uint32_t>(period_ll);
-    const long long high_ll =
-        std::llround(static_cast<double>(period) * (duty_pct / 100.0));
-    if (high_ll <= 0 || high_ll >= period_ll) {
+    const auto period = static_cast<std::uint32_t>(period_u64);
+
+    // high = round_half_away_from_zero(period * duty_micro_pct / (100 * 10^6))
+    constexpr std::uint64_t k_duty_den =
+        100ULL * static_cast<std::uint64_t>(k_decimal_micro_scale);
+    const std::uint64_t high_num = period_u64 * static_cast<std::uint64_t>(duty_micro_pct);
+    const std::uint64_t high_u64 = (high_num + (k_duty_den / 2ULL)) / k_duty_den;
+    if (high_u64 == 0ULL || high_u64 >= period_u64) {
         return std::unexpected(ProtoError::invalid_pwm);
     }
-    const auto high = static_cast<std::uint32_t>(high_ll);
+    const auto high = static_cast<std::uint32_t>(high_u64);
 
     EncodedPwmEnable result{};
     result.payload.at(0) = (channel == 0U) ? k_pwm0_enable_sel : k_pwm1_enable_sel;
@@ -310,7 +323,8 @@ encode_pwm_enable(std::uint8_t channel, std::uint64_t freq_hz, double duty_pct) 
     write_u32_le(result.payload, 5U, high);
     result.period = period;
     result.high = high;
-    result.actual_freq_hz = provisional::k_pwm_clock_hz / static_cast<double>(period);
+    result.actual_freq_hz =
+        static_cast<double>(provisional::k_pwm_clock_hz) / static_cast<double>(period);
     result.actual_duty_pct =
         (static_cast<double>(high) / static_cast<double>(period)) * 100.0;
     return result;

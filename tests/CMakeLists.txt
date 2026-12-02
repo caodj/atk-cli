@@ -19,6 +19,22 @@ atk_add_unit_test(test_proto_codec atk_proto)
 atk_add_unit_test(test_proto_transpose atk_proto)
 atk_add_unit_test(test_cli_parse atk_cli_lib atk_proto)
 atk_add_unit_test(test_cli_json atk_cli_lib)
+atk_add_unit_test(test_storage_sha256 atk_storage)
+atk_add_unit_test(test_storage_writer atk_storage atk_proto atk_cli_lib)
+atk_add_unit_test(test_hal_replay atk_hal atk_proto)
+
+function(atk_add_replay_test name)
+    add_executable(${name} replay/${name}.cpp)
+    atk_configure_target(${name})
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unit)
+    target_compile_definitions(${name} PRIVATE
+        ATK_REPLAY_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/replay/fixtures")
+    target_link_libraries(${name} PRIVATE atk_core ${ARGN})
+    add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+atk_add_replay_test(test_capture_replay atk_capture atk_hal atk_storage atk_proto atk_cli_lib)
+atk_add_replay_test(test_capture_memory atk_capture atk_hal atk_storage atk_proto atk_cli_lib)
 
 # 封印后分配必须 abort（CTest 的 WILL_FAIL 不覆盖信号终止，故经脚本断言）
 add_executable(test_alloc_guard_abort unit/test_alloc_guard_abort.cpp)

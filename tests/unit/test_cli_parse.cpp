@@ -79,22 +79,40 @@ void test_capacity_bytes_parsing() {
     atk::test::check(!atk::cli::parse_capacity_bytes("99999999999GiB").has_value(), "overflow");
 }
 
-void test_decimal_double_parsing() {
-    atk::test::check(std::fabs(atk::cli::parse_decimal_double("1.65", true).value() - 1.65) < 1e-12,
-                     "1.65");
-    atk::test::check(std::fabs(atk::cli::parse_decimal_double("-0.25", true).value() + 0.25) < 1e-12,
-                     "-0.25");
-    atk::test::check(std::fabs(atk::cli::parse_decimal_double("30", false).value() - 30.0) < 1e-12,
-                     "30");
+void test_decimal_micro_parsing() {
+    atk::test::check(atk::cli::parse_decimal_micro("1.65", true).value() == 1'650'000, "1.65");
+    atk::test::check(atk::cli::parse_decimal_micro("1.15", true).value() == 1'150'000, "1.15");
+    atk::test::check(atk::cli::parse_decimal_micro("-0.15", true).value() == -150'000, "-0.15");
+    atk::test::check(atk::cli::parse_decimal_micro("0.05", true).value() == 50'000, "0.05");
+    atk::test::check(atk::cli::parse_decimal_micro("-0.25", true).value() == -250'000, "-0.25");
+    atk::test::check(atk::cli::parse_decimal_micro("30", false).value() == 30'000'000, "30");
+    atk::test::check(atk::cli::parse_decimal_micro("1.1500000", true).value() == 1'150'000,
+                     "trailing zeros exact");
 
-    atk::test::check(!atk::cli::parse_decimal_double("-1.0", false).has_value(),
+    // 串联测试：CLI 精确十进制 -> proto 阈值编码
+    const auto encoded_115 =
+        atk::proto::encode_threshold(atk::cli::parse_decimal_micro("1.15", true).value());
+    atk::test::check(encoded_115.has_value() && encoded_115->wire_byte == 12U,
+                     "CLI 1.15 -> wire 12");
+    const auto encoded_neg015 =
+        atk::proto::encode_threshold(atk::cli::parse_decimal_micro("-0.15", true).value());
+    constexpr auto k_neg_bit = static_cast<std::uint8_t>(1U << 7U);
+    atk::test::check(encoded_neg015.has_value() &&
+                         encoded_neg015->wire_byte == static_cast<std::uint8_t>(k_neg_bit | 2U),
+                     "CLI -0.15 -> wire neg|2");
+
+    atk::test::check(!atk::cli::parse_decimal_micro("-1.0", false).has_value(),
                      "negative rejected when allow_negative=false");
+    const auto too_fine = atk::cli::parse_decimal_micro("1.0000001", true);
+    atk::test::check(!too_fine.has_value() &&
+                         too_fine.error() == atk::cli::ParseError::fractional_remainder,
+                     "more than 6 fractional digits rejected");
     const std::array<std::string_view, 8U> bad_dec = {
         "", "nan", "inf", "1e3", "+1.5", ".5", "1.", "1.5V",
     };
     for (const std::string_view bad : bad_dec) {
-        atk::test::check(!atk::cli::parse_decimal_double(bad, true).has_value(),
-                         "invalid decimal double rejected");
+        atk::test::check(!atk::cli::parse_decimal_micro(bad, true).has_value(),
+                         "invalid decimal rejected");
     }
 }
 
@@ -193,7 +211,7 @@ void test_channel_list_parsing() {
 int main() {
     test_si_u64_parsing();
     test_capacity_bytes_parsing();
-    test_decimal_double_parsing();
+    test_decimal_micro_parsing();
     test_time_duration_and_inspect_window();
     test_channel_list_parsing();
     static_cast<void>(std::puts("test_cli_parse: ok"));

@@ -105,6 +105,15 @@ add_library(atk_proto STATIC
 atk_configure_target(atk_proto)
 target_include_directories(atk_proto PUBLIC ${PROJECT_SOURCE_DIR}/src)
 
+# [L2] HAL 抽象传输与离线回放（Gate 1 无 libusb 代码）
+add_library(atk_hal STATIC
+    src/hal/clock.cpp
+    src/hal/replay_transport.cpp
+)
+atk_configure_target(atk_hal)
+target_include_directories(atk_hal PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(atk_hal PUBLIC atk_proto atk_core)
+
 # [L6] CLI 参数解析与 JSON 输出工具库
 add_library(atk_cli_lib STATIC
     src/cli/parse.cpp
@@ -113,6 +122,23 @@ add_library(atk_cli_lib STATIC
 atk_configure_target(atk_cli_lib)
 target_include_directories(atk_cli_lib PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(atk_cli_lib PRIVATE atk_core)
+
+# [L4] SHA-256 与流式分块转置原子落盘
+add_library(atk_storage STATIC
+    src/storage/sha256.cpp
+    src/storage/capture_writer.cpp
+)
+atk_configure_target(atk_storage)
+target_include_directories(atk_storage PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(atk_storage PUBLIC atk_proto atk_cli_lib atk_core)
+
+# [L3] Buffer / Stream 采集状态机与内存预算
+add_library(atk_capture STATIC
+    src/capture/capture.cpp
+)
+atk_configure_target(atk_capture)
+target_include_directories(atk_capture PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(atk_capture PUBLIC atk_hal atk_storage atk_proto atk_cli_lib atk_core)
 
 # [L6] CLI 可执行文件
 add_executable(atk-cli

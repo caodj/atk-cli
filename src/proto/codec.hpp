@@ -27,10 +27,13 @@ enum class CaptureMode : std::uint8_t {
 
 struct EncodedThreshold {
     std::uint8_t wire_byte{0U};
+    std::int64_t actual_uv{0};
     double actual_v{0.0};
 };
 
-[[nodiscard]] std::expected<EncodedThreshold, ProtoError> encode_threshold(double volts) noexcept;
+// 参数 threshold_uv 为精确十进制微伏（1.0 V == 1'000'000），按远离 0 精确取整。
+[[nodiscard]] std::expected<EncodedThreshold, ProtoError>
+encode_threshold(std::int64_t threshold_uv) noexcept;
 
 // --- 采样率码表与可用性校验（SPEC §4.6、DL16_PROTOCOL.md §7.4）---
 
@@ -64,7 +67,7 @@ lookup_sample_rate(std::uint64_t rate_hz, CaptureMode mode,
 struct CaptureConfigParams {
     CaptureMode mode{CaptureMode::buffer};
     bool rle_enabled{false};
-    double threshold_v{0.0};
+    std::int64_t threshold_uv{0};
     std::uint64_t sample_rate_hz{0ULL};
     std::uint64_t depth{0ULL};
     std::uint8_t pre_trigger_pct{10U};
@@ -73,6 +76,7 @@ struct CaptureConfigParams {
 
 struct EncodedConfig {
     std::array<std::uint8_t, k_config_payload_len> payload{};
+    std::int64_t actual_threshold_uv{0};
     double actual_threshold_v{0.0};
     std::uint64_t pre_trigger_depth{0ULL};
     std::uint8_t rate_code{0U};
@@ -117,8 +121,10 @@ struct EncodedPwmEnable {
     double actual_duty_pct{0.0};
 };
 
+// 参数 duty_micro_pct 为精确十进制百万分比占空比（1.0% == 1'000'000）。
 [[nodiscard]] std::expected<EncodedPwmEnable, ProtoError>
-encode_pwm_enable(std::uint8_t channel, std::uint64_t freq_hz, double duty_pct) noexcept;
+encode_pwm_enable(std::uint8_t channel, std::uint64_t freq_hz,
+                  std::int64_t duty_micro_pct) noexcept;
 
 [[nodiscard]] std::expected<std::array<std::uint8_t, k_pwm_disable_payload_len>, ProtoError>
 encode_pwm_disable(std::uint8_t channel) noexcept;

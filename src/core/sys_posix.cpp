@@ -47,6 +47,10 @@ bool raise_interrupt_signal() noexcept {
     return std::raise(SIGINT) == 0;
 }
 
+bool raise_terminate_signal() noexcept {
+    return std::raise(SIGTERM) == 0;
+}
+
 bool sync_file(std::FILE* file) noexcept {
     if (file == nullptr) {
         return false;

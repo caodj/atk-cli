@@ -92,8 +92,10 @@ inline constexpr std::size_t k_pwm_disable_payload_len = 1U;     // DL16_PROTOCO
 inline constexpr std::uint8_t k_mode_buffer_bit = static_cast<std::uint8_t>(1U << 7U); // DL16_PROTOCOL.md §7.1 bit7
 inline constexpr std::uint8_t k_mode_rle_bit = static_cast<std::uint8_t>(1U << 6U);    // DL16_PROTOCOL.md §7.1 bit6
 inline constexpr std::uint8_t k_threshold_neg_bit = static_cast<std::uint8_t>(1U << 7U); // DL16_PROTOCOL.md §7.1 bit7
-inline constexpr double k_threshold_min_v = -5.0;                // DL16_PROTOCOL.md §7.1
-inline constexpr double k_threshold_max_v = 5.0;                 // DL16_PROTOCOL.md §7.1
+inline constexpr std::int64_t k_decimal_micro_scale = 1'000'000; // 精确十进制微单位定标（10^6）
+inline constexpr std::int64_t k_threshold_step_uv = 100'000;     // DL16_PROTOCOL.md §7.1 (0.1 V 步进)
+inline constexpr std::int64_t k_threshold_min_uv = -5'000'000;   // DL16_PROTOCOL.md §7.1 (-5.0 V)
+inline constexpr std::int64_t k_threshold_max_uv = 5'000'000;    // DL16_PROTOCOL.md §7.1 (+5.0 V)
 inline constexpr std::uint64_t k_u40_max = (1ULL << 40U) - 1ULL; // DL16_PROTOCOL.md §7.1
 inline constexpr std::uint8_t k_nibble_enable_bit = 0x08U;       // DL16_PROTOCOL.md §7.3 bit3
 inline constexpr std::uint8_t k_trigger_immediate_yes = 1U;      // DL16_PROTOCOL.md §7.3
@@ -113,8 +115,8 @@ inline constexpr std::uint8_t k_pwm0_disable_sel = 0x10U;        // DL16_PROTOCO
 inline constexpr std::uint8_t k_pwm1_disable_sel = 0x20U;        // DL16_PROTOCOL.md §9
 inline constexpr std::uint64_t k_pwm_freq_min_hz = 1ULL;         // DL16_PROTOCOL.md §9
 inline constexpr std::uint64_t k_pwm_freq_max_hz = 20'000'000ULL; // DL16_PROTOCOL.md §9
-inline constexpr double k_pwm_duty_min_pct = 1.0;                // DL16_PROTOCOL.md §9 / SPEC §4.7
-inline constexpr double k_pwm_duty_max_pct = 99.0;               // DL16_PROTOCOL.md §9 / SPEC §4.7
+inline constexpr std::int64_t k_pwm_duty_min_micro_pct = 1'000'000;  // DL16_PROTOCOL.md §9 / SPEC §4.7 (1.0%)
+inline constexpr std::int64_t k_pwm_duty_max_micro_pct = 99'000'000; // DL16_PROTOCOL.md §9 / SPEC §4.7 (99.0%)
 
 // --- 上行数据与超时常量（DL16_PROTOCOL.md §3.1, §6, §7.2, §7.6; SPEC REQ-PROTO-04）---
 inline constexpr std::size_t k_order1_header_len = 2U;           // DL16_PROTOCOL.md §3.3

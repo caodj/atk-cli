@@ -30,6 +30,10 @@ void test_signal_handling() {
     atk::test::check(atk::core::interrupt_requested(), "SIGINT must set interrupt flag");
     atk::core::clear_interrupt_request();
     atk::test::check(!atk::core::interrupt_requested(), "clear_interrupt_request clears flag");
+    atk::test::check(atk::core::raise_terminate_signal(), "raise_terminate_signal must succeed");
+    atk::test::check(atk::core::interrupt_requested(), "SIGTERM must set interrupt flag");
+    atk::core::clear_interrupt_request();
+    atk::test::check(!atk::core::interrupt_requested(), "clear_interrupt_request clears flag");
 }
 
 void test_file_sync() {

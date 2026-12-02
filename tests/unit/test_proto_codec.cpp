@@ -21,52 +21,64 @@ namespace {
 
 void test_threshold_encoding() {
     struct ThresholdCase {
-        double input_v;
+        std::int64_t input_uv;
         std::uint8_t expected_byte;
         double expected_actual_v;
     };
 
-    // REQ-PROTO-03 全部用例（使用移位表示负号位 bit7）
+    // REQ-PROTO-03 全部用例 + 精确十进制中点舍入用例（远离 0 取整，使用移位表示负号位 bit7）
     constexpr auto k_neg = static_cast<std::uint8_t>(1U << 7U);
-    const std::array<ThresholdCase, 8U> cases = {{
+    const std::array<ThresholdCase, 12U> cases = {{
         {
-            .input_v = -5.0,
+            .input_uv = -5'000'000,
             .expected_byte = static_cast<std::uint8_t>(k_neg | 50U),
             .expected_actual_v = -5.0,
         },
         {
-            .input_v = -0.25,
+            .input_uv = -250'000,
             .expected_byte = static_cast<std::uint8_t>(k_neg | 3U),
             .expected_actual_v = -0.3,
         },
         {
-            .input_v = -0.1,
+            .input_uv = -150'000,
+            .expected_byte = static_cast<std::uint8_t>(k_neg | 2U),
+            .expected_actual_v = -0.2,
+        },
+        {
+            .input_uv = -100'000,
             .expected_byte = static_cast<std::uint8_t>(k_neg | 1U),
             .expected_actual_v = -0.1,
         },
-        {.input_v = 0.0, .expected_byte = 0U, .expected_actual_v = 0.0},
-        {.input_v = 1.65, .expected_byte = 17U, .expected_actual_v = 1.7},
-        {.input_v = 1.8, .expected_byte = 18U, .expected_actual_v = 1.8},
-        {.input_v = 3.3, .expected_byte = 33U, .expected_actual_v = 3.3},
-        {.input_v = 5.0, .expected_byte = 50U, .expected_actual_v = 5.0},
+        {
+            .input_uv = -49'999,
+            .expected_byte = 0U,
+            .expected_actual_v = 0.0,
+        },
+        {.input_uv = 0, .expected_byte = 0U, .expected_actual_v = 0.0},
+        {.input_uv = 50'000, .expected_byte = 1U, .expected_actual_v = 0.1},
+        {.input_uv = 1'150'000, .expected_byte = 12U, .expected_actual_v = 1.2},
+        {.input_uv = 1'650'000, .expected_byte = 17U, .expected_actual_v = 1.7},
+        {.input_uv = 1'800'000, .expected_byte = 18U, .expected_actual_v = 1.8},
+        {.input_uv = 3'300'000, .expected_byte = 33U, .expected_actual_v = 3.3},
+        {.input_uv = 5'000'000, .expected_byte = 50U, .expected_actual_v = 5.0},
     },};
 
     for (const ThresholdCase& item : cases) {
-        const auto res = atk::proto::encode_threshold(item.input_v);
+        const auto res = atk::proto::encode_threshold(item.input_uv);
         atk::test::check(res.has_value(), "valid threshold must encode");
         atk::test::check(res->wire_byte == item.expected_byte, "threshold wire byte mismatch");
         atk::test::check(approx_equal(res->actual_v, item.expected_actual_v),
                          "threshold actual_v mismatch");
     }
 
-    // 越界与非有限值拒绝
-    const std::array<double, 4U> bad_values = {
-        -5.1,
-        5.1,
-        std::numeric_limits<double>::quiet_NaN(),
-        std::numeric_limits<double>::infinity(),
+    // 越界值拒绝（±5.1 V 与边界 ±5.000001 V）
+    const std::array<std::int64_t, 4U> bad_values = {
+        -5'100'000,
+        5'100'000,
+        -5'000'001,
+        5'000'001,
     };
-    for (const double bad : bad_values) {
+    for (const std::int64_t bad : bad_values) {
         const auto res = atk::proto::encode_threshold(bad);
         atk::test::check(!res.has_value() &&
                              res.error() == atk::proto::ProtoError::threshold_out_of_range,
@@ -138,7 +150,7 @@ void test_config_0x11_payload() {
     const atk::proto::CaptureConfigParams buf_params{
         .mode = atk::proto::CaptureMode::buffer,
         .rle_enabled = false,
-        .threshold_v = 1.65,
+        .threshold_uv = 1'650'000,
         .sample_rate_hz = 20'000'000ULL,
         .depth = 1'000'000ULL,
         .pre_trigger_pct = 10U,
@@ -163,7 +175,7 @@ void test_config_0x11_payload() {
     const atk::proto::CaptureConfigParams stream_params{
         .mode = atk::proto::CaptureMode::stream,
         .rle_enabled = false,
-        .threshold_v = 1.6,
+        .threshold_uv = 1'600'000,
         .sample_rate_hz = 20'000'000ULL,
         .depth = 1'000'000ULL,
         .pre_trigger_pct = 50U,
@@ -238,7 +250,7 @@ void test_trigger_0x12_encoding() {
 
 void test_pwm_0x17_encoding() {
     // 100 kHz / 30%：period = 2000, high = 600
-    const auto pwm0 = atk::proto::encode_pwm_enable(0U, 100'000ULL, 30.0);
+    const auto pwm0 = atk::proto::encode_pwm_enable(0U, 100'000ULL, 30'000'000);
     atk::test::check(pwm0.has_value(), "PWM0 100kHz/30% must succeed");
     atk::test::check(pwm0->payload.at(0) == 0x11U && pwm0->period == 2000U && pwm0->high == 600U,
                      "PWM0 quantized period/high match");
@@ -246,27 +258,42 @@ void test_pwm_0x17_encoding() {
                          approx_equal(pwm0->actual_duty_pct, 30.0),
                      "PWM0 actual freq/duty match");
 
+    // 精确十进制中点舍入：200 kHz -> period=1000，duty=1.15% -> 1000*1.15/100 = 11.5 -> 12
+    const auto pwm_mid = atk::proto::encode_pwm_enable(0U, 200'000ULL, 1'150'000);
+    atk::test::check(pwm_mid.has_value() && pwm_mid->period == 1000U && pwm_mid->high == 12U,
+                     "200kHz 1.15% exact midpoint rounds half away from zero to 12");
+
     // PWM1 1 Hz / 50%：period = 200000000, high = 100000000
-    const auto pwm1 = atk::proto::encode_pwm_enable(1U, 1ULL, 50.0);
+    const auto pwm1 = atk::proto::encode_pwm_enable(1U, 1ULL, 50'000'000);
     atk::test::check(pwm1.has_value() && pwm1->payload.at(0) == 0x21U &&
-                         pwm1->period == 200'000'000U,
+                         pwm1->period == 200'000'000U && pwm1->high == 100'000'000U,
                      "PWM1 1Hz boundary");
 
     // 20 MHz 量化边界：period = 10
-    atk::test::check(atk::proto::encode_pwm_enable(0U, 20'000'000ULL, 10.0).has_value(),
+    const auto pwm_5pct = atk::proto::encode_pwm_enable(0U, 20'000'000ULL, 5'000'000);
+    atk::test::check(pwm_5pct.has_value() && pwm_5pct->high == 1U,
+                     "20MHz 5.0% -> 0.5 rounds to high=1");
+    atk::test::check(!atk::proto::encode_pwm_enable(0U, 20'000'000ULL, 4'999'999).has_value(),
+                     "20MHz 4.999999% -> high==0 must be rejected");
+    atk::test::check(atk::proto::encode_pwm_enable(0U, 20'000'000ULL, 10'000'000).has_value(),
                      "20MHz 10% -> high=1 ok");
-    atk::test::check(!atk::proto::encode_pwm_enable(0U, 20'000'000ULL, 1.0).has_value(),
+    atk::test::check(!atk::proto::encode_pwm_enable(0U, 20'000'000ULL, 1'000'000).has_value(),
                      "20MHz 1% -> high==0 must be rejected");
-    atk::test::check(!atk::proto::encode_pwm_enable(0U, 20'000'000ULL, 99.0).has_value(),
+    atk::test::check(!atk::proto::encode_pwm_enable(0U, 20'000'000ULL, 95'000'000).has_value(),
+                     "20MHz 95.0% -> 9.5 rounds to high==10==period must be rejected");
+    atk::test::check(!atk::proto::encode_pwm_enable(0U, 20'000'000ULL, 99'000'000).has_value(),
                      "20MHz 99% -> high>=period must be rejected");
 
     // 通道 / 频率 / 占空比越界拦截
-    atk::test::check(!atk::proto::encode_pwm_enable(2U, 1000ULL, 50.0).has_value(), "ch 2 rejected");
-    atk::test::check(!atk::proto::encode_pwm_enable(0U, 0ULL, 50.0).has_value(), "freq 0 rejected");
-    atk::test::check(!atk::proto::encode_pwm_enable(0U, 20'000'001ULL, 50.0).has_value(),
+    atk::test::check(!atk::proto::encode_pwm_enable(2U, 1000ULL, 50'000'000).has_value(),
+                     "ch 2 rejected");
+    atk::test::check(!atk::proto::encode_pwm_enable(0U, 0ULL, 50'000'000).has_value(),
+                     "freq 0 rejected");
+    atk::test::check(!atk::proto::encode_pwm_enable(0U, 20'000'001ULL, 50'000'000).has_value(),
                      "freq > 20M rejected");
-    atk::test::check(!atk::proto::encode_pwm_enable(0U, 1000ULL, 0.5).has_value(), "duty < 1%");
-    atk::test::check(!atk::proto::encode_pwm_enable(0U, 1000ULL, 99.5).has_value(), "duty > 99%");
+    atk::test::check(!atk::proto::encode_pwm_enable(0U, 1000ULL, 500'000).has_value(), "duty < 1%");
+    atk::test::check(!atk::proto::encode_pwm_enable(0U, 1000ULL, 99'500'000).has_value(),
+                     "duty > 99%");
 
     // 关闭载荷
     const auto dis0 = atk::proto::encode_pwm_disable(0U);

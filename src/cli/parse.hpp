@@ -64,9 +64,13 @@ parse_si_u64(std::string_view text) noexcept;
 [[nodiscard]] std::expected<std::uint64_t, ParseError>
 parse_capacity_bytes(std::string_view text) noexcept;
 
-// REQ-CLI-04 ③：解析阈值与占空比（--threshold / --duty）的严格十进制小数。
-[[nodiscard]] std::expected<double, ParseError>
-parse_decimal_double(std::string_view text, bool allow_negative = true) noexcept;
+// REQ-CLI-04 ③：解析阈值与占空比（--threshold / --duty）的严格十进制小数为精确微单位定点整数
+// （scale = 10^6，即 1.0 -> 1'000'000，避免二进制浮点舍入误差）。
+inline constexpr unsigned k_decimal_micro_pow10 = 6U;
+inline constexpr std::int64_t k_decimal_micro_scale = 1'000'000;
+
+[[nodiscard]] std::expected<std::int64_t, ParseError>
+parse_decimal_micro(std::string_view text, bool allow_negative = true) noexcept;
 
 // REQ-CLI-04 ④：解析带单位 ns / us / ms / s 的时间为精确整数纳秒。
 [[nodiscard]] std::expected<std::int64_t, ParseError>

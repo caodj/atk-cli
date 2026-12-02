@@ -23,6 +23,9 @@ void clear_interrupt_request() noexcept;
 // 向当前进程发送 SIGINT（仅用于测试信号处理链路，避免测试直接包含信号头文件）。
 [[nodiscard]] bool raise_interrupt_signal() noexcept;
 
+// 向当前进程发送 SIGTERM（仅用于测试信号处理链路，避免测试直接包含信号头文件）。
+[[nodiscard]] bool raise_terminate_signal() noexcept;
+
 // 刷新标准库缓冲并对底层文件描述符执行 fsync。
 [[nodiscard]] bool sync_file(std::FILE* file) noexcept;
 
