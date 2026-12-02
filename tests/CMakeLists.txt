@@ -39,6 +39,7 @@ endfunction()
 
 atk_add_replay_test(test_capture_replay atk_capture atk_hal atk_storage atk_proto atk_cli_lib)
 atk_add_replay_test(test_capture_memory atk_capture atk_hal atk_storage atk_proto atk_cli_lib)
+atk_add_replay_test(test_capture_trigger atk_capture atk_hal atk_storage atk_proto atk_cli_lib)
 
 # 封印后分配必须 abort（CTest 的 WILL_FAIL 不覆盖信号终止，故经脚本断言）
 add_executable(test_alloc_guard_abort unit/test_alloc_guard_abort.cpp)
