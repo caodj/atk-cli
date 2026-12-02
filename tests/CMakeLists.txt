@@ -66,3 +66,14 @@ add_test(NAME test_cli_process
             -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_process_work
             -DVERSION=${PROJECT_VERSION}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_process.cmake)
+
+# ============================================================================
+# HIL 探针（真机实验用独立可执行目标，不注册 CTest）
+#
+# Gate 2 触发编码黑盒实验（DL16_PROTOCOL.md §12）：复用 src/ 的 hal/link/proto
+# 库做握手、组帧与 order 3/4/5/6 解析；下行指令码经探针内白名单校验
+# （REQ-PROTO-07）。仅在有真机时手动运行，不参与 ctest 与回归验证。
+# ============================================================================
+add_executable(hil_trigger_probe hil/trigger_probe.cpp)
+atk_configure_target(hil_trigger_probe)
+target_link_libraries(hil_trigger_probe PRIVATE atk_capture atk_hal_usb)
