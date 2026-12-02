@@ -8,7 +8,7 @@
 | **目标硬件** | 正点原子 ATK-DL16（普通版，16 通道，USB 2.0，约 1 Gbit 采样缓存，2 路 PWM 输出）；DL16 Plus 仅预留 `device_profile`，v1 不验收 |
 | **上游参考源** | `reference/atk-logic`（`alientek-openedv/atk-logic`，commit `0dff562` "update 2024.5.13"，GPL-3.0） |
 | **目标平台** | v1：Linux x86_64 / arm64。Windows 推迟到 v2（HAL 层不得写入平台专有代码，为其预留） |
-| **工程规则基线** | 仓库根目录 `AGENTS.md`、`CMakeLists.txt`、`CMakePresets.json`、`.clang-tidy`（本 spec 与其冲突时以它们为准） |
+| **工程规则基线** | 仓库根目录 `AGENTS.md` 及其链接的 `docs/agent-guidance/` 指引、`CMakeLists.txt`、`CMakePresets.json`、`.clang-tidy`（工程规则冲突时以它们为准；行为和协议契约优先于现有实现） |
 | **主要调用方** | AI Coding Agent（Codex / Claude Code）及嵌入式开发人员 |
 | **规范用语** | RFC 2119：`MUST` / `MUST NOT` / `SHOULD` / `MAY` |
 

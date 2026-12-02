@@ -1,5 +1,5 @@
 ---
-# 规则来源：AGENTS.md "Hard Coding Rules"。所有告警均视为错误。
+# 规则来源：docs/agent-guidance/cpp.md。所有告警均视为错误。
 Checks: >
   -*,
   bugprone-*,

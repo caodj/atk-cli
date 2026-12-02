@@ -1,0 +1,23 @@
+# Layout and layer responsibilities
+
+Read before locating implementation work or changing module boundaries.
+This is the target layout from [SPEC §3](../SPEC.md); some directories are planned
+for later gates and do not exist yet. Check the working tree for current files.
+
+```text
+src/core/      cross-layer infrastructure (alloc_guard: seal_allocator)
+src/proto/     [L1] pure in-memory protocol codec (no libusb / fs / clock)      — Gate 1
+src/hal/       [L2] Transport interface: usb (libusb-1.0) + replay; signal_guard — Gate 1
+src/capture/   [L3] buffer/stream state machines                                — Gate 1/3
+src/storage/   [L4] .bin + .meta.json, VCD/.sr export                           — Gate 1/3
+src/analyze/   [L5] stats / inspect                                             — Gate 1
+src/cli/       [L6] arg parsing, JSON output, exit codes (exit_code.hpp)
+src/main.cpp   entry point
+tests/unit/    offline unit tests (one executable per test, check.hpp asserts)
+tests/replay/  recorded-USB-frame fixtures
+tests/hil/     real-hardware scripts                                           — Gate 2
+packaging/     udev rule
+```
+
+Replay fixture collection is described in
+[fixtures/README.md](../../tests/replay/fixtures/README.md).

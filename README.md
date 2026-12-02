@@ -20,7 +20,7 @@
 - [`docs/SPEC.md`](docs/SPEC.md)：需求、CLI / JSON 契约、退出码、分阶段验收
 - [`docs/DL16_PROTOCOL.md`](docs/DL16_PROTOCOL.md)：USB 协议真值表（逐条带上游源码行号）
 - [`tests/replay/fixtures/README.md`](tests/replay/fixtures/README.md)：真机抓包规程
-- [`AGENTS.md`](AGENTS.md)：编码铁律与 AI Agent 工作约束
+- [`AGENTS.md`](AGENTS.md)：AI Agent 全局约束、构建命令与按任务加载的指引入口
 
 ## 环境要求
 

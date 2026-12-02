@@ -1,88 +1,40 @@
 # AGENTS.md
 
-`atk-cli`: headless C++23 CLI for the ALIENTEK ATK-DL16 logic analyzer, built for AI agents.
-Strict, performance-first style inspired by TigerStyle (Vulcan).
-Priority order: **Safety > Performance > Developer Experience**.
+`atk-cli` is a headless C++23 CLI for the ALIENTEK ATK-DL16 logic analyzer, built for AI agents.
 
-## Source of Truth
+- Priority: **Safety > Performance > Developer Experience**.
+- Project contracts take precedence over existing implementation: follow
+  [SPEC](docs/SPEC.md) for requirements and [DL16_PROTOCOL](docs/DL16_PROTOCOL.md)
+  for protocol details (it overrides SPEC §4). Report implementation deviations.
+- Work on **one gate per session**; do not start the next gate until the previous
+  one is fully checked off in SPEC §10.
+- `reference/atk-logic/` is untracked, read-only upstream source. Never build or
+  modify it; see [README](README.md) for cloning instructions.
+- Never send bootloader, firmware-update, or MCU-restart opcodes (`0x80`,
+  `0x82`–`0x86`), including in tests (SPEC REQ-PROTO-07).
 
-- `docs/SPEC.md`: requirements, CLI/JSON contract, exit codes, gates. Work proceeds **one gate per session** (SPEC §10); do not start a gate before the previous one is fully checked off.
-- `docs/DL16_PROTOCOL.md`: protocol truth table. Wins over SPEC §4 on conflict. Every protocol constant in `src/proto/` must trace to a line there; unresolved `[HIL-VERIFY]` values live only in `src/proto/provisional.hpp`.
-- `reference/atk-logic/`: upstream Qt app, **read-only**, not tracked (clone per README). Never build or modify it.
+## Build and verification
 
-## Layout
-
-```text
-src/core/      cross-layer infrastructure (alloc_guard: seal_allocator)
-src/proto/     [L1] pure in-memory protocol codec (no libusb / fs / clock)      — Gate 1
-src/hal/       [L2] Transport interface: usb (libusb-1.0) + replay; signal_guard — Gate 1
-src/capture/   [L3] buffer/stream state machines                                — Gate 1/3
-src/storage/   [L4] .bin + .meta.json, VCD/.sr export                           — Gate 1/3
-src/analyze/   [L5] stats / inspect                                             — Gate 1
-src/cli/       [L6] arg parsing, JSON output, exit codes (exit_code.hpp)
-src/main.cpp   entry point
-tests/unit/    offline unit tests (one executable per test, check.hpp asserts)
-tests/replay/  recorded-USB-frame fixtures (fixtures/README.md)                 — Gate 1
-tests/hil/     real-hardware scripts                                           — Gate 2
-packaging/     udev rule
-```
-
-## Safety Rules (device & contract)
-
-- **Never** send bootloader / firmware-update / MCU-restart opcodes (`0x80`, `0x82`–`0x86`), not even in tests (SPEC REQ-PROTO-07).
-- With `--json`, `stdout` carries exactly one JSON object; everything else goes to `stderr`.
-- Exit codes come only from `atk::cli::ExitCode` (`src/cli/exit_code.hpp`, SPEC §5.1).
-
-## Build & Verification
-
-Always verify changes with the `debug` preset before finishing a task. Zero warnings are allowed (`-Werror` and `WarningsAsErrors: '*'`).
+Build tooling: CMake + Ninja; no language package manager.
+Code or build changes require the `debug` workflow before delivery. Documentation
+and comment-only changes require content, link, and whitespace checks only.
 
 ```bash
-# Primary verification (ASan/UBSan + clang-tidy + ctest)
-cmake --workflow --preset debug
-
-# Production build check (O2 + signed integer overflow trap + clang-tidy)
-cmake --workflow --preset release
-
-# Maximum performance build (O3 + LTO + -march=native)
-cmake --workflow --preset maxperf
+cmake --workflow --preset debug    # ASan/UBSan + clang-tidy + ctest
+cmake --workflow --preset release  # O2 + signed-overflow trap + clang-tidy + ctest
+cmake --workflow --preset maxperf  # O3 + native instructions + optional LTO + ctest
 ```
 
-## Hard Coding Rules
+## Read when relevant
 
-Violating these rules will fail compilation or `clang-tidy`:
+Read the linked guidance before the corresponding work; unrelated files need not
+be loaded.
 
-- **No exceptions or RTTI**: Compiled with `-fno-exceptions -fno-rtti`. Return `std::expected<T, E>` for fallible operations.
-- **No recursion**: Direct and indirect recursion are banned (`misc-no-recursion`).
-- **Bounded loops only**: Prefer bounded `for` loops with explicit upper limits over unbounded `while` loops.
-- **Function limits**:
-  - Max 70 lines per function
-  - Max 5 parameters per function
-  - Max nesting depth of 4
-  - Max cognitive complexity of 15
-- **Naming**: No single-letter variable, parameter, or loop counter names (e.g., use `index` instead of `i`).
-- **Braces & control flow**: Always wrap `if`, `for`, and `while` bodies in `{}`. Keep conditions simple and explicit.
-- **Type safety**: No C-style casts (`-Wold-style-cast`), no implicit narrowing or sign conversions (`-Wconversion -Wsign-conversion`), no variable shadowing (`-Wshadow`).
-- **Assertions**: Assert preconditions, postconditions, and invariants aggressively. Crash (`std::abort()`) rather than continuing with a broken invariant.
-
-## Memory & Hot-Path Rules
-
-- **Static allocation phase**: All heap allocations must happen during startup (after argument validation, sized from `--samples` / channels / `--max-bytes`, SPEC REQ-ARCH-06). Once `atk::core::seal_allocator()` is called, any call to `operator new` will immediately `std::abort()`.
-- **Zero allocation on hot paths**:
-  - Pre-allocate (`reserve()`) all buffers/vectors at startup, or use fixed-capacity containers (custom ring buffers).
-  - Avoid `std::string` mutations that exceed SSO, `std::make_unique`, `std::make_shared`, and `std::function` on hot paths.
-- **No `iostream`**: Never use `std::cout` or `std::cerr` (they may allocate and lock). Use `std::fputs`/`std::fwrite`.
-- **Prefer cache-friendly containers**: Avoid `std::list` and `std::unordered_map`. Use contiguous storage (`std::vector`, `std::array`).
-- **Dependencies**: libusb-1.0 is the only external dependency (SPEC REQ-ARCH-03). Any other library must build with `-fno-exceptions` and be registered in SPEC and `THIRD_PARTY_NOTICES.md` first.
-
-## Git & Commit Style
-
-Use Conventional Commits with a body explaining **what** changed and **why**:
-
-```text
-<type>(<scope>): <short description>
-
-<body explaining the motivation and impact>
-```
-
-Allowed types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `chore`, `ci`, `build`.
+| Task | Guidance |
+| --- | --- |
+| Locate implementation work or change module boundaries | [Architecture](docs/agent-guidance/architecture.md) |
+| Write or review C++ | [C++ conventions](docs/agent-guidance/cpp.md) and [Memory](docs/agent-guidance/memory-and-dependencies.md) |
+| Change dependencies | [Memory and dependencies](docs/agent-guidance/memory-and-dependencies.md) |
+| Change protocol, device interaction, CLI behavior, or their tests | [Protocol and CLI](docs/agent-guidance/protocol-and-cli.md) |
+| Select checks or hand off changes | [Verification](docs/agent-guidance/verification.md) |
+| Create commits | [Git workflow](docs/agent-guidance/git.md) |
