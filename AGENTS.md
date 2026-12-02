@@ -7,7 +7,7 @@
   [SPEC](docs/SPEC.md) for requirements and [DL16_PROTOCOL](docs/DL16_PROTOCOL.md)
   for protocol details (it overrides SPEC §4). Report implementation deviations.
 - Work on **one gate per session**; do not start the next gate until the previous
-  one is fully checked off in SPEC §10.
+  one is fully checked off in SPEC §8.
 - `reference/atk-logic/` is untracked, read-only upstream source. Never build or
   modify it; see [README](README.md) for cloning instructions.
 - Never send bootloader, firmware-update, or MCU-restart opcodes (`0x80`,

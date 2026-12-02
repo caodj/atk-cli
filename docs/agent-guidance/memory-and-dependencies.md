@@ -2,9 +2,12 @@
 
 Read before writing or reviewing C++ code, or changing dependencies.
 
-- Allocate all heap memory during startup, after argument validation. Size buffers
-  from `--samples`, channels, and `--max-bytes` ([SPEC REQ-ARCH-06](../SPEC.md)).
-  After `atk::core::seal_allocator()`, any call to `operator new` aborts.
+- Pre-allocate capture buffers (per-channel bit buffers, USB transfer pool, fixed
+  1 MiB transpose chunk buffer; no full-size `u16` RAM buffer) after argument
+  validation ([SPEC REQ-ARCH-06](../SPEC.md)). Wrap the capture hot path
+  (`[CONFIGURE]` through `[READOUT]`/`[STREAMING]`) in `SealGuard`
+  (`seal_allocator()` / `unseal_allocator()`); while sealed, any `operator new`
+  aborts.
 - Hot paths must allocate no heap memory. Reserve buffers and vectors at startup,
   or use fixed-capacity containers such as custom ring buffers.
 - Avoid string mutations exceeding SSO, `std::make_unique`, `std::make_shared`, and

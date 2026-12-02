@@ -24,7 +24,7 @@
 | OUT 端点 | `0x02`，Bulk，wMaxPacketSize 512 | `[SRC][DESC]` | `pv/usb/usb_control.cpp:L4` |
 | IN 端点 | `0x81`，Bulk，wMaxPacketSize 512 | `[SRC][DESC]` | `pv/usb/usb_control.cpp:L5` |
 
-**设备识别规则 `[CLI]`**：先按 VID/PID 过滤，然后必须走完第 5 节的握手，并以 MCU 应答 `buf[3]==0x61` 且 FPGA 信息应答中的名称字段为准确认型号。iSerial 很可能是所有设备共用的固定字符串（只有一台样本，`[HIL-VERIFY]`），不得用来区分设备。
+**设备识别规则 `[CLI]`**：先按 VID/PID 过滤，然后必须走完第 5 节的握手，并以 MCU 应答 `buf[3]==0x61` 且 FPGA 信息应答中的名称字段（去除尾部 `\0`，精确字面量见 V11 `[HIL-VERIFY]`）为准确认型号；`level==1`（Plus）在 v1 允许接入并按普通版上限采集。iSerial 很可能是所有设备共用的固定字符串（只有一台样本，`[HIL-VERIFY]`），不得用来区分设备。
 
 ---
 
@@ -132,7 +132,7 @@ payload 中的偏移均从 payload 首字节开始计数。
 | `0x12` | 简单触发并启动采集，触发 order 4 | 9 字节，见 7.3 | `pv/usb/usb_control.cpp:L684-L686` |
 | `0x15` | 停止，触发 order 4 `[2]=0x15` | 空 | `pv/usb/usb_control.cpp:L706-L708`；`pv/thread/thread_work.cpp:L322-L323` |
 | `0x17` | PWM | 见第 9 节 | `pv/usb/usb_control.cpp:L688-L704` |
-| `0x18` | 退出 | 空（上游没有调用方） | `pv/usb/usb_control.cpp:L710-L713` |
+| `0x18` | 退出 | 空（上游在窗口关闭 `pv/draw/frameless_window.cpp:L265` 调用；atk-cli 正常退出不发，避免打断 PWM） | `pv/usb/usb_control.cpp:L710-L713` |
 
 ---
 
@@ -162,21 +162,21 @@ payload 中的偏移均从 payload 首字节开始计数。
 | 4 | 未使用 `[HIL-VERIFY]` |
 | 5, 6 | FPGA 版本 = `[5]×100 + [6]`，上游要求 ≥ 115（`ATK-Logic.pro:L15`） |
 | 7, 8 | 要求的最低上位机版本 = `[7]×100 + [8]`，上游 APP 版本为 1066（`ATK-Logic.pro:L13`） |
-| 9..len−1 | 型号名称，本地 8 位编码字符串 |
+| 9..len−1 | 型号名称，本地 8 位编码字符串（上游 `pv/draw/frameless_window.cpp:L602` 未硬编码比对字面量，精确字节见 V11 `[HIL-VERIFY]`） |
 
-`[CLI]` 版本门限：FPGA 版本 < 115 时返回 `NO_DEVICE` 并提示升级固件；`[7..8]` 只记录在 `list` 中，不拦截，因为 atk-cli 不是官方上位机，版本号体系不同。
+`[CLI]` 版本门限：FPGA 版本 < 115 或 `payload[2] != 1` 时返回 `NO_DEVICE` 并提示升级/恢复固件；`[7..8]` 只记录在 `list` 中，不拦截，因为 atk-cli 不是官方上位机，版本号体系不同。
 
 ### 5.3 上游连接时序 `[SRC]`
 `pv/thread/connect.cpp:L36-L183`，CLI 的 `open` 流程按此精简：
 
 1. 等 300 ms（`L38`）。
 2. `0x81`，然后循环同步读，排空 MCU 缓存（最多约 1100 次，`L41-L65`）。
-3. 再发 `0x81`，读应答并解析（5.1）。如果是 `0x61`：发 `0x87 0`，再发 `0x87 1`，然后最多排空 2000 次（`L77-L90`）。
+3. 再发 `0x81`，读应答并解析（5.1）。如果是 `0x61`：上游发 `0x87 0` 再发 `0x87 1`，然后最多排空 2000 次（`L77-L90`）。
 4. `0x10`，同步读 2048 字节，解析 order 2（5.2）。
 5. 第 2–4 步失败时，每隔 300 ms 重试，最多 5 次（`L28`、`L156-L160`）。
 6. 成功后：关闭两路 PWM（`0x17 [0x20]`，再发 `0x17 [0x10]`），等 30 ms，发 `0x87 0` 让 FPGA 休眠，再同步读一次（`L171-L182`）。
 
-`[CLI]` 偏离上游的地方：第 6 步**不关 PWM，也不让 FPGA 休眠**（理由见 8.3）。
+`[CLI]` 偏离上游的地方：**第 3 步严禁发 `0x87 0`（只发 `0x87 1`），第 6 步也不关 PWM、不发 `0x87 0` 让 FPGA 休眠**——否则跨进程执行 `list` 或 `capture` 时，仅打开设备就会复位 FPGA 并停掉前序 `atk-cli pwm` 已开启的信号输出（见 8.3）。
 
 ---
 
@@ -188,7 +188,7 @@ payload 中的偏移均从 payload 首字节开始计数。
   - `count==0` 时等价于什么也不写（上游 `memset` 长度为 0）。
   - 奇数长度时，最后一对越界读 1 字节，这是上游的缺陷。
   - 上游单帧展开缓冲为 512 KiB（`L107`），没有做越界检查，这也是上游的缺陷。
-- `[CLI]`：按 SPEC `REQ-PROTO-04` 做严格校验，奇数长度判为畸形输入，`count==0` 允许但不产出数据。
+- `[CLI]`：按 SPEC `REQ-PROTO-04` 做严格校验——奇数长度判为 `MalformedRle`；`count==0` 允许但不产出数据；展开数据先流式扣减 `skip_bits/8` 前导整字节后写入容量为 `ceil((depth+7)/8)` 的单通道位缓冲，写满后的硬件突发对齐尾部字节直接截断丢弃。
 
 ---
 
@@ -299,10 +299,10 @@ payload 中的偏移均从 payload 首字节开始计数。
 - `[HIL-VERIFY]`（Gate 2 前必须确认）：
   - (a) `0x87 0` 是否会停掉 PWM。
   - (b) `0x87 1` 是否会打断正在运行的 PWM。
-  - (c) **主机关闭 USB 句柄、进程退出后，PWM 是否继续输出**。HIL 用例依赖"`atk-cli pwm` 进程退出后，PWM 仍在输出"。
+  - (c) **主机关闭 USB 句柄、进程退出后，PWM 是否继续输出**。HIL 用例依赖"`atk-cli pwm` 进程退出后，PWM 仍在输出"。注意：官方 GUI 点关闭窗口会在 `FramelessWindow::windowClose()`（`pv/draw/frameless_window.cpp:L261-L268`）主动下发 `CloseAllPWM()`、`0x18` 与 `0x87 0`，因此验证时必须用 `kill -9` 强杀 GUI 进程！
 
 ### 8.3 `[CLI]` 策略（同步修订 SPEC `REQ-HAL-01`）
-- `capture` 和 `pwm` 退出时**不发** `0x87 0`。
+- `open` 握手、`capture` 和 `pwm` 退出时**均不发** `0x87 0` 与 `0x18`。
 - 只有 `reset` 才执行"关闭两路 PWM，再发 `0x87 0`"。
 - 如果 (c) 的结论是"不会继续输出"，HIL 夹具改为让 `capture` 携带 `--pwm0` / `--pwm1` 参数，在同一个进程内先开 PWM 再采集（作为 SPEC 的备选方案）。
 
@@ -349,7 +349,8 @@ payload 中的偏移均从 payload 首字节开始计数。
 | V4 | 等待触发期间是否周期性发送 order 5 | 无激励时进入等待，抓包 ≥ 3 s | S6 |
 | V5 | order 3 与 order 6 的到达顺序 | 抓包 | S4 |
 | V6 | `0x87 0` / `0x87 1` 对 PWM 的影响 | PWM0 开启后，GUI 执行一次采集，用另一台仪器或 DL16 自身的 CH 观察 PWM | S2、S4 |
-| V7 | 关闭 USB 句柄、进程退出后，PWM 是否持续输出 | GUI 开 PWM0 后直接退出 GUI，观察 PWM | S2 |
+| V7 | 关闭 USB 句柄、进程退出后，PWM 是否持续输出 | GUI 开 PWM0 后用 `kill -9` 强杀 GUI（避开 `windowClose()` 主动关 PWM），观察 PWM | S2 |
 | V8 | 设备序列号是否全部为 `ATK22` | 有第 2 台设备时用 `lsusb -v` | — |
 | V9 | PWM 时钟是否为 200 MHz | 在 HIL-02 中测得频率误差 ≤ 1% 即视为通过 | Gate 2 |
 | V10 | 0.1 V 阈值步进与 ±5 V 的边界是否被固件接受 | 抓包看 `0x11` 字节 1；GUI 设 −5.0、5.0 | S3 |
+| V11 | `order=2` `payload[9..len-1]` 型号字符串的精确字节与 `\0` 填充 | 抓包提取 `order=2` 原始字节 | S1 |

@@ -3,7 +3,7 @@
 本目录存放从真机录下的 USB 帧，用途有两个：
 
 1. Gate 1 的 `hal/replay` 回放测试（SPEC `REQ-ARCH-07`）；
-2. 冻结 `docs/DL16_PROTOCOL.md` 第 11 节中的 `[HIL-VERIFY]` 项（V1–V10）。
+2. 冻结 `docs/DL16_PROTOCOL.md` 第 11 节中的 `[HIL-VERIFY]` 项（V1–V11）。
 
 抓包时操作的是**官方 ATK-Logic 上位机**。atk-cli 此时还不存在，抓包的目的就是记录"真实的上位机和设备之间发生了什么"。
 
@@ -28,10 +28,10 @@ sudo dumpcap -i usbmonN -s 0 -w <场景>.pcapng   # 例：-i usbmon1
 
 | 场景 | 操作 | 覆盖的待确认项 | 文件名 |
 | :--- | :--- | :--- | :--- |
-| S1 | 先开始抓包，再插入设备（或在 GUI 中重连），等到 GUI 显示"连接成功" | 握手流程，V1、V2 | `S1_connect.pcapng` |
-| S2 | 开 PWM0 100 kHz / 30%，等 2 s；开 PWM1 1 kHz / 50%；关 PWM1；**PWM0 保持开启，直接退出 GUI**，然后观察 PWM0 是否还在输出（可以用另一台仪器或示波器，没有的话记录"无法观察"） | V6、V7 | `S2_pwm.pcapng` |
+| S1 | 先开始抓包，再插入设备（或在 GUI 中重连），等到 GUI 显示"连接成功" | 握手流程，V1、V2、V11 | `S1_connect.pcapng` |
+| S2 | 开 PWM0 100 kHz / 30%，等 2 s；开 PWM1 1 kHz / 50%；关 PWM1；**PWM0 保持开启，用 `kill -9 <pid>` 强杀 GUI 进程**（切勿点击窗口关闭按钮，否则 `FramelessWindow::windowClose()` 会主动下发关 PWM、`0x18` 与 `0x87 0`），然后观察 PWM0 是否还在输出（可以用另一台仪器或示波器，没有的话记录"无法观察"） | V6、V7 | `S2_pwm.pcapng` |
 | S3 | Buffer 模式，立即采集，CH0–CH1，20 MHz × 50 ms，阈值 1.7 V；然后把阈值分别改为 −5.0 V 和 5.0 V，各采集一次 | V1、V10，无触发路径 | `S3_instant.pcapng` |
-| S4 | 开 PWM0 100 kHz / 30%；Buffer 模式，CH0 上升沿触发，预触发 10%，20 MHz × 50 ms。**采集完成后，在 GUI 中把数据导出为原始二进制和 CSV** | V1、V5、V6，HIL-02 的参考结果 | `S4_rising.pcapng`，以及 `S4_export.*` |
+| S4 | 开 PWM0 100 kHz / 30%；Buffer 模式，CH0 上升沿触发，预触发 10%，20 MHz × 50 ms。**采集完成后，在 GUI 中把数据导出为 CSV（及可选原始二进制）**——注意上游原始二进制导出（`pv/thread/thread_work.cpp:L1212`）为按通道平铺 1-bit 且非 RLE 下漏掉了 `skip_bits & 7` 比特移位，Replay 逐采样比对以 CSV 为准 | V1、V5、V6，HIL-02 的参考结果 | `S4_rising.pcapng`，以及 `S4_export.csv` |
 | S5 | PWM0 50 kHz / 50%，PWM1 1 kHz / 50%。(a) CH0 下降沿 + CH1 高电平；(b) CH0 上升沿 + CH1 上升沿。每种各采集一次，并导出数据 | V3 | `S5a_*.pcapng`，`S5b_*.pcapng` |
 | S6 | 关闭 PWM0；CH0 上升沿触发，进入等待状态，**保持 ≥ 3 s** 后在 GUI 中点击停止 | V4，超时与停止路径 | `S6_wait_stop.pcapng` |
 | S7 | PWM0 1 kHz；Buffer 模式，16 通道，选一个 GUI 会自动启用 RLE 的时长（选项旁带 `*` 标记） | RLE 帧格式 | `S7_rle.pcapng` |
