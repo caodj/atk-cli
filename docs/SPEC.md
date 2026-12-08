@@ -71,7 +71,8 @@
 ### 3.1 目录结构
 ```text
 atk-cli/                          # 仓库根（独立 CMake 工程）
-├── AGENTS.md  README.md  CMakeLists.txt  CMakePresets.json  .clang-tidy  .clang-format
+├── AGENTS.md  README.md  README.zh-CN.md  CONTRIBUTING.md  CONTRIBUTING.zh-CN.md
+├── CMakeLists.txt  CMakePresets.json  .clang-tidy  .clang-format
 ├── LICENSE  NOTICE  THIRD_PARTY_NOTICES.md
 ├── docs/
 │   ├── SPEC.md                   # 本文件

@@ -1,0 +1,75 @@
+name: Bug report
+description: Build, capture, or protocol failure
+title: "[bug] "
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: What you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: atk-cli version
+      description: Output of `atk-cli --version`. This is the project version (currently 0.1.0), not a SPEC revision such as v1.7.x.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Device model
+      description: DL16 standard or Plus. Write n/a when no device is involved.
+      placeholder: DL16 standard
+    validations:
+      required: true
+  - type: input
+    id: mcu_fpga
+    attributes:
+      label: MCU / FPGA version
+      description: Write n/a when no device is involved.
+      placeholder: MCU 1.9 / FPGA 2.22
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel
+      description: Output of `uname -r`.
+      placeholder: 6.8.0-generic
+    validations:
+      required: true
+  - type: input
+    id: libusb
+    attributes:
+      label: libusb version
+      description: Output of `pkg-config --modversion libusb-1.0`.
+      placeholder: 1.0.30
+    validations:
+      required: true
+  - type: input
+    id: usb_path
+    attributes:
+      label: USB path
+      description: The `usb_path` field from `atk-cli list --json`. Write n/a when no device is involved.
+      placeholder: 1-2
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The full command line, including preset or binary path.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: json
+    attributes:
+      label: JSON output
+      description: The `--json` stdout. For a build failure, paste the compiler or ctest output instead.
+      render: text
+    validations:
+      required: true
